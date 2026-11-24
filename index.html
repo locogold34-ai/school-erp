@@ -1689,6 +1689,33 @@ function toast(msg,type='success'){
   document.body.appendChild(t);setTimeout(()=>t.remove(),3500);
 }
 function currMonth(){return new Date().getMonth()} // 0-indexed
+// Month index up to which MONTHLY fees are due for a given session (year):
+//   session year in the future  -> -1  (fee system has not started: nothing monthly is due yet)
+//   session year already over   -> 11  (all 12 months are due)
+//   the running year            -> this month
+function feeMonthIdx(session){
+  const y=parseInt(session), ny=new Date().getFullYear();
+  if(!isFinite(y)) return currMonth();
+  return y>ny ? -1 : (y<ny ? 11 : new Date().getMonth());
+}
+// FEE START MONTH of a student (0 = January).
+//  • admitted in the same calendar year as the session (late admission, e.g. April 2026 for session 2026) -> that month
+//  • admitted in an earlier year (e.g. Nov 2026 for session 2027) or no admission date -> January of the session
+// Months before the start month are "dead cells": nothing is due and nothing can be collected.
+function feeStartMonth(s){
+  const raw=s&&s.admissionDate?String(s.admissionDate).slice(0,10):'';
+  if(!raw) return 0;
+  const d=new Date(raw+'T00:00:00'); if(isNaN(d)) return 0;
+  return d.getFullYear()===parseInt(s.session) ? d.getMonth() : 0;
+}
+function feeActiveMonths(s,cm){ return Math.max(0,cm+1-feeStartMonth(s)); }
+function feeStartHintUpdate(p){
+  const d=document.getElementById(p+'AdmDate')?.value, sess=document.getElementById(p+'Session')?.value;
+  const el=document.getElementById(p+'AdmHint'); if(!el) return;
+  const m=feeStartMonth({admissionDate:d,session:sess});
+  el.textContent=`Monthly fees start from ${MONTHS_FULL[m]} ${sess}`+(m>0?` — ${MONTHS_FULL[0]}–${MONTHS_FULL[m-1]} will be dead cells`:'');
+}
+function feeSessionNotStarted(session){ const y=parseInt(session); return isFinite(y) && y>new Date().getFullYear(); }
 function getActiveSession(){
   // Support both storage keys for compatibility
   const a = ls('activeSession');
@@ -3219,7 +3246,7 @@ function renderDashboardCharts(){
   const students=(ls('students')||[]).filter(s=>s.session===session);
   const fees=ls('fees')||{};
   const fs=ls('feeStructure')||{};
-  const cm=currMonth();
+  const cm=feeMonthIdx(session);
   let totalCollected=0,totalDue=0;
   students.forEach(st=>{
     const sf=fees[st.id]||{};
@@ -3227,7 +3254,7 @@ function renderDashboardCharts(){
     const admTotal=fs.admissionFee||500;
     totalCollected+=admFee;
     if(admFee<admTotal)totalDue+=(admTotal-admFee);
-    for(let m=0;m<=cm;m++){
+    for(let m=feeStartMonth(st);m<=cm;m++){
       const mFee=(sf.monthly||{})[m];
       const mAmt=(fs.monthlyFee||{})[st.class]||(fs.monthlyFee?.default)||300;
       if(!mFee||!mFee.paid)totalDue+=mAmt; else totalCollected+=mFee.amount||mAmt;
@@ -4595,14 +4622,14 @@ function renderStudents(){
 function buildStudentStats(sess){
   const allStudents = (ls('students')||[]).filter(s=>s.session===sess);
   const fees = ls('fees')||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(sess);
   let totalDue=0, admPending=0, cleared=0;
   allStudents.forEach(s=>{
     const sf=fees[s.id]||{};
     const admTotal=getEffectiveFee(s.id,'admission',s.class);
     const admPaid=sf.admissionPaid||0;
     const mPaid=Object.values(sf.monthly||{}).filter(x=>x.paid).length;
-    const mDue=Math.max(0,(cm+1)-mPaid);
+    const mDue=Math.max(0,feeActiveMonths(s,cm)-mPaid);
     const admDue=Math.max(0,admTotal-admPaid);
     if(admDue>0) admPending++;
     if(mDue>0||admDue>0) totalDue++; else cleared++;
@@ -4634,14 +4661,14 @@ function renderStudentRows(students){
     <div style="font-size:12px;margin-top:4px">Try changing the filter or add a new student</div>
   </td></tr>`;
   const fees = ls('fees')||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(getActiveSession());
   return students.map((s,i)=>{
     const sf = fees[s.id]||{};
     const admTotal = getEffectiveFee(s.id,'admission',s.class);
     const admPaid  = sf.admissionPaid||0;
     const admDue   = Math.max(0,admTotal-admPaid);
     const mPaid    = Object.values(sf.monthly||{}).filter(x=>x.paid).length;
-    const mDue     = Math.max(0,(cm+1)-mPaid);
+    const mDue     = Math.max(0,feeActiveMonths(s,cm)-mPaid);
     const hasDue   = admDue>0||mDue>0;
     const initials = s.name.split(' ').map(w=>w[0]).join('').toUpperCase().slice(0,2);
     const colors = ['#1a3a6b','#0d9488','#7c3aed','#b45309','#be185d','#1d4ed8'];
@@ -4682,7 +4709,7 @@ function renderStudentRows(students){
         ${mDue>0
           ?`<div style="background:${mDue>3?'#fff1f2':'#fffbeb'};border-radius:8px;padding:4px 8px;display:inline-block">
               <div style="font-size:10px;font-weight:800;color:${mDue>3?'#dc2626':'#d97706'}">${mDue} mo due</div>
-              <div style="font-size:9px;color:#9aa8c0">${mPaid}/${cm+1} paid</div>
+              <div style="font-size:9px;color:#9aa8c0">${mPaid}/${feeActiveMonths(s,cm)} paid</div>
             </div>`
           :`<span style="background:#f0fdf4;color:#15803d;padding:3px 10px;border-radius:8px;font-size:11px;font-weight:800">✓ Clear</span>`}
       </td>
@@ -4737,11 +4764,11 @@ function _doFilterStudents(){
   );
   if(fee){
     const fees2 = ls('fees')||{};
-    const cm2   = currMonth();
+    const cm2   = feeMonthIdx(getActiveSession());
     students = students.filter(s=>{
       const sf=fees2[s.id]||{};
       const admDue=Math.max(0,getEffectiveFee(s.id,'admission',s.class)-(sf.admissionPaid||0));
-      const mDue=Math.max(0,(cm2+1)-Object.values(sf.monthly||{}).filter(x=>x.paid).length);
+      const mDue=Math.max(0,feeActiveMonths(s,cm2)-Object.values(sf.monthly||{}).filter(x=>x.paid).length);
       if(fee==='due')        return admDue>0||mDue>0;
       if(fee==='clear')      return admDue===0&&mDue===0;
       if(fee==='admpending') return admDue>0;
@@ -4807,14 +4834,22 @@ function renderTeachers(){
   const teachers=ls('teachers')||[];
   const teaching=teachers.filter(t=>t.staffType!=='Non-Teaching');
   const nonTeaching=teachers.filter(t=>t.staffType==='Non-Teaching');
-  const totalSalary = teachers.reduce((s,t)=>s+(t.monthlySalary||0),0);
+  const sal=t=>parseFloat(t.monthlySalary)||0;
   const filter=window._staffFilter||'all';
   const shown = filter==='teaching'?teaching : filter==='nonteaching'?nonTeaching : teachers;
+  // total of the staff CURRENTLY SHOWN (changes with the All / Teaching / Non-Teaching tab)
+  const totalSalary  = shown.reduce((s,t)=>s+sal(t),0);
+  const teachingSal  = teaching.reduce((s,t)=>s+sal(t),0);
+  const nonTeachSal  = nonTeaching.reduce((s,t)=>s+sal(t),0);
+  const salLabel = filter==='teaching'?'Teaching Staff Monthly Salary' : filter==='nonteaching'?'Non-Teaching Staff Monthly Salary' : 'Total Monthly Salary';
   return `
   <div class="section-header">
     <div class="section-title"><i class="fas fa-users" style="color:var(--gold)"></i> Staff Management</div>
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      ${totalSalary>0?`<span style="background:#fee2e2;color:#991b1b;padding:6px 14px;border-radius:8px;font-weight:800;font-size:13px"><i class="fas fa-wallet"></i> Total Monthly Salary: ₹${totalSalary.toLocaleString('en-IN')}</span>`:''}
+      ${shown.length?`<span style="background:#fee2e2;color:#991b1b;padding:6px 14px;border-radius:8px;font-weight:800;font-size:13px"><i class="fas fa-wallet"></i> ${salLabel}: ₹${totalSalary.toLocaleString('en-IN')}</span>`:''}
+      ${filter==='all'&&teaching.length&&nonTeaching.length?`<span style="background:#f1f5f9;color:#475569;padding:6px 12px;border-radius:8px;font-weight:700;font-size:12px">👩‍🏫 ₹${teachingSal.toLocaleString('en-IN')} + 🧹 ₹${nonTeachSal.toLocaleString('en-IN')}</span>`:''}
+      ${shown.length?`<button class="btn btn-outline" onclick="printStaffList()"><i class="fas fa-list"></i> Print Staff List (A4)</button>`:''}
+      ${shown.length?`<button class="btn btn-outline" onclick="openPaySlip('all')"><i class="fas fa-print"></i> Print All Pay Slips</button>`:''}
       <button class="btn btn-primary" onclick="openAddTeacher(null,'Teaching')"><i class="fas fa-plus"></i> Add Teacher</button>
       <button class="btn btn-gold" onclick="openAddTeacher(null,'Non-Teaching')"><i class="fas fa-user-plus"></i> Add Staff</button>
     </div>
@@ -4824,9 +4859,20 @@ function renderTeachers(){
     <button class="tab ${filter==='teaching'?'active':''}" onclick="setStaffFilter('teaching')">👩‍🏫 Teaching (${teaching.length})</button>
     <button class="tab ${filter==='nonteaching'?'active':''}" onclick="setStaffFilter('nonteaching')">🧹 Non-Teaching (${nonTeaching.length})</button>
   </div>
+  <style>
+    /* compact Staff table — fits the screen without a sideways scroll bar */
+    .staff-tbl{font-size:12px!important;min-width:0!important;width:100%}
+    .staff-tbl th{padding:8px 8px!important;font-size:10px!important;letter-spacing:.3px!important;white-space:normal!important;line-height:1.25}
+    .staff-tbl td{padding:7px 8px!important;font-size:12px!important;line-height:1.35;vertical-align:middle;word-break:break-word}
+    .staff-tbl td strong{font-size:12.5px}
+    .staff-tbl .badge{font-size:10px!important;padding:2px 7px!important;white-space:normal}
+    .staff-tbl .tag{font-size:10px!important;padding:1px 6px!important;margin:1px 2px 1px 0}
+    .staff-tbl td.act{white-space:nowrap}
+    .staff-tbl td.act .btn-sm{padding:4px 8px!important;font-size:11px!important;min-height:0!important;gap:4px}
+  </style>
   <div class="card">
     <div class="table-wrap">
-      <table>
+      <table class="staff-tbl">
         <thead><tr><th>Name</th><th>Type</th><th>Designation</th><th>Monthly Salary</th><th>Classes / Category</th><th>Username</th><th>Phone</th><th>Actions</th></tr></thead>
         <tbody>
           ${shown.length?shown.map(t=>{
@@ -4837,12 +4883,13 @@ function renderTeachers(){
             <td>${isTeaching?'<span class="badge badge-info">👩‍🏫 Teaching</span>':'<span class="badge" style="background:#ede9fe;color:#5b21b6">🧹 Non-Teaching</span>'}</td>
             <td><span class="badge badge-info">${esc(t.designation||'—')}</span></td>
             <td style="font-weight:800;color:${t.monthlySalary?'#991b1b':'#94a3b8'}">
-              ${t.monthlySalary?`₹${t.monthlySalary.toLocaleString('en-IN')}`:'<span style="color:#94a3b8">Not set</span>'}
+              ${sal(t)?`₹${sal(t).toLocaleString('en-IN')}`:'<span style="color:#94a3b8">Not set</span>'}
             </td>
             <td>${isTeaching?((t.classes||[]).map(c=>`<span class="tag">${c}</span>`).join('')||'—'):`<span class="badge" style="background:#f1f5f9;color:#475569">${esc(t.staffCategory||'—')}</span>`}</td>
             <td>${t.username?`<span class="badge badge-info">${esc(t.username)}</span>`:'<span class="text-muted text-xs">No login</span>'}</td>
-            <td>${t.phone||'—'}</td>
-            <td>
+            <td style="white-space:nowrap">${t.phone||'—'}</td>
+            <td class="act">
+              <button class="btn btn-sm btn-success" onclick="openPaySlip('${t.id}')" title="Print Pay Slip"><i class="fas fa-file-invoice-dollar"></i> Pay Slip</button>
               <button class="btn btn-sm btn-warning" onclick="openEditTeacher('${t.id}')"><i class="fas fa-edit"></i></button>
               <button class="btn btn-sm btn-danger" onclick="deleteTeacher('${t.id}')"><i class="fas fa-trash"></i></button>
             </td>
@@ -4853,6 +4900,156 @@ function renderTeachers(){
   </div>`;
 }
 function setStaffFilter(f){ window._staffFilter=f; showPage('teachers'); }
+
+// ───────────────────────── STAFF LIST (A4) ─────────────────────────
+function printStaffList(){
+  const all=ls('teachers')||[];
+  const filter=window._staffFilter||'all';
+  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  if(!shown.length){ toast('No staff to print','error'); return; }
+  const sal=t=>parseFloat(t.monthlySalary)||0;
+  const money=n=>'₹ '+n.toLocaleString('en-IN');
+  const total=shown.reduce((a,t)=>a+sal(t),0);
+  const tSal=shown.filter(t=>t.staffType!=='Non-Teaching').reduce((a,t)=>a+sal(t),0);
+  const nSal=total-tSal;
+  const title=filter==='teaching'?'Teaching Staff List':filter==='nonteaching'?'Non-Teaching Staff List':'All Staff List';
+  const rows=shown.map((t,i)=>{
+    const teaching=t.staffType!=='Non-Teaching';
+    return `<tr><td class="c">${i+1}</td><td><b>${esc(t.name)}</b></td><td>${teaching?'Teaching':'Non-Teaching'}</td><td>${esc(t.designation||'—')}</td>
+      <td>${teaching?esc((t.classes||[]).join(', ')||'—'):esc(t.staffCategory||'—')}</td><td>${esc(t.phone||'—')}</td><td class="r">${sal(t)?money(sal(t)):'—'}</td></tr>`;
+  }).join('');
+  const printedOn=new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
+  const w=window.open('','_blank');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>
+    @page{size:A4;margin:12mm}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:11.5px}
+    .head{text-align:center;border-bottom:2px solid #1a3a6b;padding-bottom:6px;margin-bottom:10px}
+    .school{font-size:19px;font-weight:800;color:#1a3a6b}.addr{font-size:10.5px;color:#444;margin-top:2px}
+    .title{display:inline-block;margin-top:6px;background:#1a3a6b;color:#fff;font-weight:800;letter-spacing:1.5px;padding:3px 16px;border-radius:4px;font-size:13px}
+    .meta{display:flex;justify-content:space-between;margin-bottom:6px;font-size:11px;color:#333}
+    table{width:100%;border-collapse:collapse}
+    thead{display:table-header-group}
+    th{background:#1a3a6b;color:#fff;padding:6px 7px;text-align:left;font-size:11px}
+    td{padding:6px 7px;border:1px solid #cbd5e1;vertical-align:top}
+    tr{page-break-inside:avoid}
+    tbody tr:nth-child(even) td{background:#f8fafc}
+    .c{text-align:center;width:32px}.r{text-align:right;white-space:nowrap}
+    th.r{text-align:right}
+    .total td{font-weight:800;font-size:12.5px;background:#ecfdf5!important;border-top:2px solid #1a3a6b}
+    .sub{font-size:10.5px;color:#444;margin-top:6px}
+    .foot{margin-top:18px;display:flex;justify-content:space-between;font-size:11px}
+  </style></head><body>
+    <div class="head"><div class="school">Children's Paradise School</div>
+      <div class="addr">Uttar Radhanagar, Magrahat, South 24 Parganas, West Bengal</div>
+      <div class="title">${title.toUpperCase()}</div></div>
+    <div class="meta"><span>Total staff: <b>${shown.length}</b></span><span>Printed on: ${printedOn}</span></div>
+    <table><thead><tr><th class="c">#</th><th>Name</th><th>Type</th><th>Designation</th><th>${filter==='teaching'?'Class':filter==='nonteaching'?'Category':'Class / Category'}</th><th>Phone</th><th class="r">Monthly Salary</th></tr></thead>
+    <tbody>${rows}
+      <tr class="total"><td colspan="6" style="text-align:right">Total Monthly Salary</td><td class="r">${money(total)}</td></tr></tbody></table>
+    ${filter==='all'&&tSal>0&&nSal>0?`<div class="sub">Teaching staff: <b>${money(tSal)}</b> &nbsp;·&nbsp; Non-teaching staff: <b>${money(nSal)}</b></div>`:''}
+    <div class="foot"><div>Prepared by: __________________</div><div>Principal: __________________</div></div>
+  </body></html>`);
+  w.document.close(); w.focus(); setTimeout(()=>{w.print();},400);
+}
+
+// ───────────────────────── PAY SLIP ─────────────────────────
+function payslipWords(n){
+  n=Math.round(parseFloat(n)||0); if(n<=0) return 'Zero';
+  const a=['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine','Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
+  const b=['','','Twenty','Thirty','Forty','Fifty','Sixty','Seventy','Eighty','Ninety'];
+  const two=x=>x<20?a[x]:b[Math.floor(x/10)]+(x%10?' '+a[x%10]:'');
+  const three=x=>(x>=100?a[Math.floor(x/100)]+' Hundred'+(x%100?' ':''):'')+(x%100?two(x%100):'');
+  let out=[]; const cr=Math.floor(n/10000000), lk=Math.floor(n/100000)%100, th=Math.floor(n/1000)%100, rest=n%1000;
+  if(cr) out.push(three(cr)+' Crore'); if(lk) out.push(two(lk)+' Lakh'); if(th) out.push(two(th)+' Thousand'); if(rest) out.push(three(rest));
+  return out.join(' ');
+}
+function openPaySlip(who){
+  const all=ls('teachers')||[];
+  const filter=window._staffFilter||'all';
+  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  const list=who==='all'?shown:all.filter(t=>t.id===who);
+  if(!list.length){ toast('No staff found','error'); return; }
+  if(who!=='all' && !(parseFloat(list[0].monthlySalary)>0)){ toast(`Monthly salary is not set for ${list[0].name} — click Edit and enter it first`,'error'); return; }
+  const now=new Date(), single=who!=='all';
+  const inp='padding:9px 10px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
+  openModal(single?`Pay Slip — ${list[0].name}`:`Print Pay Slips — ${list.length} staff`,`
+    <div style="background:#f0f4ff;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:13px;color:#1a3a6b;font-weight:700">
+      ${single?`${esc(list[0].name)} · ${esc(list[0].designation||'—')} · Monthly salary ₹${(parseFloat(list[0].monthlySalary)||0).toLocaleString('en-IN')}`
+              :`Pay slips for ${list.length} ${filter==='teaching'?'teaching':filter==='nonteaching'?'non-teaching':''} staff (staff with no salary set are skipped).`}</div>
+    <div class="form-row">
+      <div class="form-group"><label>Pay Month</label><select id="psMonth" style="${inp}">${MONTHS_FULL.map((m,i)=>`<option value="${i}" ${i===now.getMonth()?'selected':''}>${m}</option>`).join('')}</select></div>
+      <div class="form-group"><label>Year</label><input id="psYear" type="number" value="${now.getFullYear()}" style="${inp}"></div>
+    </div>
+    ${single?`<div class="form-row">
+      <div class="form-group"><label>Bonus / Allowance (₹) <span style="font-weight:400;color:#94a3b8">optional</span></label><input id="psBonus" type="number" min="0" placeholder="0" style="${inp}"></div>
+      <div class="form-group"><label>Deduction (₹) <span style="font-weight:400;color:#94a3b8">optional</span></label><input id="psDeduct" type="number" min="0" placeholder="0" style="${inp}"></div>
+    </div>`:''}`,
+    [{label:'<i class="fas fa-print"></i> Print Pay Slip'+(single?'':'s'),cls:'btn-primary',onclick:`doPrintPaySlips('${who}')`},{label:'Cancel',cls:'btn-outline',onclick:'closeModal()'}]);
+}
+function doPrintPaySlips(who){
+  const all=ls('teachers')||[];
+  const filter=window._staffFilter||'all';
+  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  let list=who==='all'?shown:all.filter(t=>t.id===who);
+  list=list.filter(t=>parseFloat(t.monthlySalary)>0);
+  if(!list.length){ toast('No staff with a monthly salary set','error'); return; }
+  const mi=parseInt(document.getElementById('psMonth').value), yr=parseInt(document.getElementById('psYear').value)||new Date().getFullYear();
+  const bonus=who==='all'?0:Math.max(0,parseFloat(document.getElementById('psBonus')?.value)||0);
+  const deduct=who==='all'?0:Math.max(0,parseFloat(document.getElementById('psDeduct')?.value)||0);
+  const fmt=n=>'₹ '+(Math.round(n*100)/100).toLocaleString('en-IN');
+  const printedOn=new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
+  const slips=list.map(t=>{
+    const teaching=t.staffType!=='Non-Teaching';
+    const sal=parseFloat(t.monthlySalary)||0, net=Math.max(0,sal+bonus-deduct);
+    const slipNo='PS-'+yr+String(mi+1).padStart(2,'0')+'-'+String(t.id).replace(/[^a-z0-9]/gi,'').slice(-4).toUpperCase();
+    const cls=teaching?((t.classes||[]).join(', ')||'—'):'—';
+    return `<div class="slip">
+      <div class="head"><div class="school">Children's Paradise School</div>
+        <div class="addr">Uttar Radhanagar, Magrahat, South 24 Parganas, West Bengal</div>
+        <div class="title">PAY SLIP</div></div>
+      <div class="meta"><span>Pay Month: <b>${MONTHS_FULL[mi]} ${yr}</b></span><span>Slip No: <b>${slipNo}</b></span></div>
+      <table class="info">
+        <tr><td>Name</td><td><b>${esc(t.name)}</b></td></tr>
+        <tr><td>Type</td><td>${teaching?'Teaching Staff':'Non-Teaching Staff'}</td></tr>
+        <tr><td>Designation</td><td>${esc(t.designation||'—')}</td></tr>
+        <tr><td>${teaching?'Class':'Category'}</td><td>${teaching?esc(cls):esc(t.staffCategory||'—')}</td></tr>
+        <tr><td>Phone</td><td>${esc(t.phone||'—')}</td></tr>
+      </table>
+      <table class="pay">
+        <tr><th>Description</th><th>Amount</th></tr>
+        <tr><td>Monthly Salary</td><td>${fmt(sal)}</td></tr>
+        ${bonus>0?`<tr><td>Bonus / Allowance</td><td>${fmt(bonus)}</td></tr>`:''}
+        ${deduct>0?`<tr><td>Deduction</td><td>− ${fmt(deduct)}</td></tr>`:''}
+        <tr class="net"><td>Net Payable</td><td>${fmt(net)}</td></tr>
+      </table>
+      <div class="words">Rupees ${payslipWords(net)} Only</div>
+      <div class="sign"><div>Received by (Staff)<br><br>__________________</div><div>Principal<br><br>__________________</div></div>
+      <div class="foot">Computer-generated pay slip · Printed on ${printedOn}</div>
+    </div>`;
+  }).join('');
+  const w=window.open('','_blank');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Pay Slip — ${MONTHS_FULL[mi]} ${yr}</title><style>
+    @page{size:A4;margin:10mm}
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:12px}
+    .slip{width:100%;border:2px solid #1a3a6b;border-radius:6px;padding:12px 16px;margin-bottom:10mm;page-break-inside:avoid}
+    .slip:nth-child(2n){page-break-after:always;margin-bottom:0}
+    .head{text-align:center;border-bottom:2px solid #1a3a6b;padding-bottom:6px;margin-bottom:8px}
+    .school{font-size:19px;font-weight:800;color:#1a3a6b}.addr{font-size:10.5px;color:#444;margin-top:2px}
+    .title{display:inline-block;margin-top:6px;background:#1a3a6b;color:#fff;font-weight:800;letter-spacing:2px;padding:3px 18px;border-radius:4px;font-size:13px}
+    .meta{display:flex;justify-content:space-between;margin-bottom:8px;font-size:12px}
+    table{width:100%;border-collapse:collapse}
+    .info td{padding:5px 8px;border:1px solid #cbd5e1}.info td:first-child{width:32%;background:#f1f5f9;font-weight:700;color:#334155}
+    .pay{margin-top:10px}.pay th{background:#1a3a6b;color:#fff;text-align:left;padding:5px 8px;font-size:12px}.pay th:last-child,.pay td:last-child{text-align:right}
+    .pay td{padding:5px 8px;border:1px solid #cbd5e1}.pay .net td{font-weight:800;font-size:14px;background:#ecfdf5;border-top:2px solid #1a3a6b}
+    .words{margin-top:6px;font-size:11px;font-style:italic;color:#334155}
+    .sign{display:flex;justify-content:space-between;margin-top:22px;font-size:11px;text-align:center}
+    .foot{margin-top:10px;text-align:center;font-size:9.5px;color:#777;border-top:1px dashed #bbb;padding-top:4px}
+  </style></head><body>${slips}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(()=>{w.print();},400);
+  closeModal();
+}
 
 function openAddTeacher(editId,forceType){
   const teachers=ls('teachers')||[];
@@ -5258,7 +5455,7 @@ Children's Paradise School</textarea>
 function computeStudentFeeTotals(s){
   const fees = ls('fees')||{};
   const sf   = fees[s.id]||{};
-  const cm   = currMonth(); // 0-indexed current month
+  const cm   = feeMonthIdx(s.session); // 0-indexed current month
 
   // Admission — use the student's own saved total (set/edited in Fee
   // Register) if present, else fall back to the class fee structure.
@@ -5271,7 +5468,7 @@ function computeStudentFeeTotals(s){
   // Monthly
   const monthly = parseFloat(getEffectiveFee(s.id,'monthly',s.class))||0;
   let monthPaidCount=0, monthDueCount=0, overdueMonths=0;
-  for(let m=0;m<=cm;m++){
+  for(let m=feeStartMonth(s);m<=cm;m++){
     const mf=(sf.monthly||{})[m];
     if(mf&&mf.paid){ monthPaidCount++; }
     else if(monthly>0){ monthDueCount++; if(cm-m>=3) overdueMonths++; }
@@ -5290,7 +5487,7 @@ function computeStudentFeeTotals(s){
     const structFee=parseFloat(getEffectiveFee(s.id,key,s.class))||0;
     const amt=(ef&&ef.amount!==undefined&&ef.amount!==null)?(parseFloat(ef.amount)||0):structFee;
     if(ef&&ef.paid) examPaidAmt+=amt;
-    else if(amt>0) examDueAmt+=amt;
+    else if(amt>0 && !feeSessionNotStarted(s.session)) examDueAmt+=amt;   // not due until the session starts
   });
 
   // Books are part of the combined admission fee (admissionTotal = admission + books); info only here.
@@ -6772,11 +6969,16 @@ function loadFeeRegister(){
   }
 
   const fees = ls('fees')||{};
-  const cm   = currMonth(); // 0-indexed current month
+  const cm   = feeMonthIdx(session); // 0-indexed current month
   const examTerms = ['Term 1','Term 2','Term 3'];
 
   // ── Month box renderer ──────────────────────────────────────────
   const monthBox = (s, mi, state) => {
+    if(state==='dead'){
+      const sm=feeStartMonth(s);
+      return `<div title="${MONTHS[mi]}: not applicable — admitted late, monthly fees start from ${MONTHS_FULL[sm]} ${s.session}"
+        style="width:28px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;margin:0 auto;font-size:8.5px;font-weight:800;color:#cbd5e1;cursor:not-allowed;user-select:none;border:1.5px dashed #cbd5e1;background:repeating-linear-gradient(45deg,#e5e7eb,#e5e7eb 3px,#f8fafc 3px,#f8fafc 6px)"><span style="text-decoration:line-through">${MONTHS[mi]}</span></div>`;
+    }
     const colors = {
       paid:     'background:#22c55e;color:#fff',
       due:      'background:#ef4444;color:#fff',
@@ -6824,6 +7026,8 @@ function loadFeeRegister(){
       let state;
       if(paid){
         state='paid';
+      } else if(m<feeStartMonth(s)){
+        state='dead';
       } else if(m<=cm){
         state = monthly>0 ? 'due' : 'upcoming';
       } else {
@@ -6944,6 +7148,7 @@ function loadFeeRegister(){
 
 // Toggle a monthly fee paid/unpaid directly from Fee Register
 function frToggleMonth(studentId, monthIdx){
+  { const st=(ls('students')||[]).find(x=>x.id===studentId); if(st&&monthIdx<feeStartMonth(st)&&!(((ls('fees')||{})[studentId]||{}).monthly||{})[monthIdx]?.paid){ toast('This month is before the fee start month (dead cell)','warning'); return; } }
   const fees = ls('fees')||{};
   if(!fees[studentId]) fees[studentId]={};
   if(!fees[studentId].monthly) fees[studentId].monthly={};
@@ -7157,6 +7362,8 @@ function deleteBillBook(id){
 function frOpenBillEntry(studentId, type, monthIdx, examTerm){
   const s = (ls('students')||[]).find(x=>x.id===studentId);
   if(!s){ toast('Student not found','error'); return; }
+  if(type==='monthly' && monthIdx<feeStartMonth(s) && !(((ls('fees')||{})[studentId]||{}).monthly||{})[monthIdx]?.paid){
+    toast(`${MONTHS_FULL[monthIdx]} is a dead cell — ${s.name}'s monthly fees start from ${MONTHS_FULL[feeStartMonth(s)]} ${s.session}`,'warning'); return; }
   const fees  = ls('fees')||{};
   const sf    = fees[studentId]||{};
   const books = getBillBooks();
@@ -7341,7 +7548,7 @@ function exportFeeRegisterExcel(){
   if(!students.length){ toast('No students to export','error'); return; }
 
   const fees = ls('fees')||{};
-  const cm   = currMonth();
+  const cm   = feeMonthIdx(session);
   const examTerms = ['Term 1','Term 2','Term 3'];
 
   const header = ['Roll','Student Name','Adm Total','Adm Paid','Adm Due', ...MONTHS, 'Exam T1','Exam T2','Exam T3','Total Paid (Rs)','Total Due (Rs)'];
@@ -7360,6 +7567,7 @@ function exportFeeRegisterExcel(){
     for(let m=0;m<12;m++){
       const paid = !!(sf.monthly||{})[m]?.paid;
       if(paid){ monthVals.push('PAID'); monthPaidCount++; }
+      else if(m<feeStartMonth(s)){ monthVals.push('—'); }
       else if(m<=cm){ monthVals.push('DUE'); monthDueAmt+=monthly; }
       else { monthVals.push('-'); }
     }
@@ -7410,7 +7618,7 @@ function printFeeRegister(){
   if(!students.length){ toast('No students to print','error'); return; }
 
   const fees = ls('fees')||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(session);
   const examTerms = ['Term 1','Term 2','Term 3'];
   let grandPaid=0, grandDue=0;
 
@@ -7423,6 +7631,7 @@ function printFeeRegister(){
     const monthCells = MONTHS.map((_,m)=>{
       const paid = !!(sf.monthly||{})[m]?.paid;
       if(paid) return '<td class="ok">✓</td>';
+      if(m<feeStartMonth(s)) return '<td class="na" style="background:#e5e7eb;color:#9ca3af">✕</td>';
       if(m<=cm && t.monthly>0) return `<td class="due">${t.monthly}</td>`;
       return '<td class="na">·</td>';
     }).join('');
@@ -8995,6 +9204,7 @@ function openAddStudentForSession(session){
       if(![...sel.options].some(o=>o.value===session)){ const o=document.createElement('option'); o.value=session; o.textContent=session; sel.appendChild(o); }
       sel.value = session;
     }
+    feeStartHintUpdate('as');   // refresh the fee-start note for the chosen year
   }, 100);
 }
 
@@ -9003,7 +9213,7 @@ function buildFeeReport(curSession){
   const students = (ls('students')||[]).filter(s=>s.session===curSession);
   const fees = ls('fees')||{};
   const fs = ls('feeStructure')||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(curSession);
 
   const rows = students.map(s=>{
     const sf = fees[s.id]||{};
@@ -9012,7 +9222,7 @@ function buildFeeReport(curSession){
     const admDue   = Math.max(0,admTotal-admPaid);
     const mAmt = getEffectiveFee(s.id,'monthly',s.class);
     const mPaid = Object.values(sf.monthly||{}).filter(x=>x.paid).length;
-    const mDue = Math.max(0,(cm+1)-mPaid);
+    const mDue = Math.max(0,feeActiveMonths(s,cm)-mPaid);
     const mDueAmt = mDue*mAmt;
     const totalDue = admDue+mDueAmt;
     if(totalDue===0) return null; // only show students with dues
@@ -9095,12 +9305,12 @@ function sendBulkDueReminders(){
   const curSession = getActiveSession();
   const students = (ls('students')||[]).filter(s=>s.session===curSession&&s.phone);
   const fees = ls('fees')||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(curSession);
   let count = 0;
   students.forEach(s=>{
     const sf=fees[s.id]||{};
     const admDue=Math.max(0,getEffectiveFee(s.id,'admission',s.class)-(sf.admissionPaid||0));
-    const mDue=Math.max(0,(cm+1)-Object.values(sf.monthly||{}).filter(x=>x.paid).length);
+    const mDue=Math.max(0,feeActiveMonths(s,cm)-Object.values(sf.monthly||{}).filter(x=>x.paid).length);
     const mDueAmt=mDue*getEffectiveFee(s.id,'monthly',s.class);
     if((admDue+mDueAmt)>0&&s.phone){
       const msg=encodeURIComponent(`Dear Parent of ${s.name},\nFee Due Notice:\n${admDue>0?'Admission: ₹'+admDue+'\n':''}${mDue>0?'Monthly ('+mDue+' months): ₹'+mDueAmt+'\n':''}Total: ₹${admDue+mDueAmt}\nKindly clear dues at your earliest.\n— ${SCHOOL.name}`);
@@ -9218,9 +9428,9 @@ function promoPrevDues(s){
   const sf=(ls('fees')||{})[s.id]||{};
   const rate=t.monthly;
   const pastYear=parseInt(s.session)<new Date().getFullYear();
-  const upto=(_promoFullYear||pastYear)?11:currMonth();     // whole session if it has already ended
+  const upto=_promoFullYear?11:feeMonthIdx(s.session);     // whole session if it has already ended
   let n=0;
-  for(let m=0;m<=upto;m++){ const mf=(sf.monthly||{})[m]; if(!(mf&&mf.paid)&&rate>0) n++; }
+  for(let m=feeStartMonth(s);m<=upto;m++){ const mf=(sf.monthly||{})[m]; if(!(mf&&mf.paid)&&rate>0) n++; }
   const monthlyDue=n*rate;
   return { admDue:t.admDue, monthN:n, monthlyDue, examDue:t.examDueAmt, booksDue:t.booksDue||0, total:t.admDue+monthlyDue+t.examDueAmt+(t.booksDue||0) };
 }
@@ -16565,7 +16775,7 @@ function openStudentProfile(id){
   const sm       = marks[id]||{};
   const att      = ls('attendance')||{};
   const sa       = att[id]||{};
-  const cm       = currMonth();
+  const cm       = feeMonthIdx(s.session);
   const age      = calcAge(s.dob);
   const ageRanges= ls('ageRanges')||{};
   const ar       = ageRanges[s.class];
@@ -16576,7 +16786,7 @@ function openStudentProfile(id){
 
   // Monthly fee chips
   let monthChips='';
-  for(let m=0;m<=cm;m++){
+  for(let m=feeStartMonth(s);m<=cm;m++){
     const mFee=(sf.monthly||{})[m];
     const paid=mFee&&mFee.paid;
     const ov=!paid&&(cm-m>=3);
@@ -17220,7 +17430,7 @@ function printStudentProfile(studentId){
   const fees=ls('fees')||{};
   const sf=fees[studentId]||{};
   const history=(ls('academicHistory')||{})[studentId]||[];
-  const cm=currMonth();
+  const cm=feeMonthIdx(s.session);
   const admTotal=getEffectiveFee(studentId,'admission',s.class);
   const mAmt=getEffectiveFee(studentId,'monthly',s.class);
 
@@ -17894,7 +18104,7 @@ function generateDueReport(){
 function sendWhatsApp(type,studentId){
   const students=ls('students')||[]; const s=students.find(x=>x.id===studentId);
   if(!s||!s.phone){toast('No phone number for this student','error');return}
-  const fees=ls('fees')||{}; const sf=fees[s.id]||{}; const cm=currMonth();
+  const fees=ls('fees')||{}; const sf=fees[s.id]||{}; const cm=feeMonthIdx(s.session);
   const mAmt=getEffectiveFee(studentId,'monthly',s.class);
   let msg='';
   if(type==='due'){
@@ -17902,7 +18112,7 @@ function sendWhatsApp(type,studentId){
     let dueList=[];
     if(admPaid<admTotal)dueList.push(`• Admission Fee Balance: ₹${admTotal-admPaid}`);
     let monthsDue=[];
-    for(let m=0;m<=cm;m++){const mf=(sf.monthly||{})[m];if(!mf||!mf.paid)monthsDue.push(MONTHS[m]);}
+    for(let m=feeStartMonth(s);m<=cm;m++){const mf=(sf.monthly||{})[m];if(!mf||!mf.paid)monthsDue.push(MONTHS[m]);}
     if(monthsDue.length)dueList.push(`• Monthly Fee (${monthsDue.join(', ')}): ₹${monthsDue.length*mAmt}`);
     [['Term 1','exam1'],['Term 2','exam2'],['Term 3','exam3']].forEach(([t,key])=>{const ef=(sf.exam||{})[t];if(!ef?.paid)dueList.push(`• ${t} Exam: ₹${getEffectiveFee(studentId,key,s.class)}`);});
     msg=`📚 *${SCHOOL.name}*\n\nপ্রিয় অভিভাবক,\n\n${s.name} (${s.class}, Roll: ${s.roll}) এর বকেয়া:\n\n${dueList.join('\n')||'(কোনো বকেয়া নেই ✓)'}\n\nঅনুগ্রহ করে দ্রুত মেটাবেন।\n\nধন্যবাদ — ${SCHOOL.name}`;
@@ -21156,7 +21366,7 @@ function renderAISuggestions(){
   const fees=ls('fees')||{};
   const fs=ls('feeStructure')||{admissionFee:500};
   const expenses=ls('expenses')||[];
-  const cm=currMonth();
+  const cm=feeMonthIdx(getActiveSession());
   let totalDue=0,totalCollected=0;
   students.forEach(s=>{
     const sf=fees[s.id]||{};
@@ -21164,7 +21374,7 @@ function renderAISuggestions(){
     Object.values(sf.monthly||{}).forEach(m=>{if(m.paid)totalCollected+=m.amount||0;});
     const admTotal=getEffectiveFee(s.id,'admission',s.class);
     if((sf.admissionPaid||0)<admTotal)totalDue+=(admTotal-(sf.admissionPaid||0));
-    for(let m=0;m<=cm;m++){const mf=(sf.monthly||{})[m];if(!mf||!mf.paid)totalDue+=getEffectiveFee(s.id,'monthly',s.class);}
+    for(let m=feeStartMonth(s);m<=cm;m++){const mf=(sf.monthly||{})[m];if(!mf||!mf.paid)totalDue+=getEffectiveFee(s.id,'monthly',s.class);}
   });
   const totalExpense=expenses.reduce((a,b)=>a+(b.amount||0),0);
   const profit=totalCollected-totalExpense;
@@ -21233,7 +21443,7 @@ function openCollectFee(studentId){
   if(!s){toast('Student not found','error');return;}
   const fees = ls('fees')||{};
   const sf = fees[s.id]||{};
-  const cm = currMonth();
+  const cm = feeMonthIdx(s.session);
 
   const admTotal  = getEffectiveFee(studentId,'admission',s.class);
   const admPaid   = sf.admissionPaid||0;
@@ -21249,7 +21459,7 @@ function openCollectFee(studentId){
 
   // ALL 12 months (not just up to current) for full-year capability
   let monthOpts = '';
-  for(let m=0;m<=11;m++){
+  for(let m=feeStartMonth(s);m<=11;m++){
     const mf=(sf.monthly||{})[m];
     if(!mf||!mf.paid) monthOpts+=`<option value="${m}">${MONTHS[m]}</option>`;
   }
@@ -21259,7 +21469,7 @@ function openCollectFee(studentId){
   const walletBal = getWalletBalance(studentId);
 
   // Calculate pending totals for Full Package tab
-  const unpaidMonthCount  = 12 - mPaid;
+  const unpaidMonthCount  = Math.max(0,12-feeStartMonth(s)-mPaid);
   const unpaidExamTerms   = ['Term 1','Term 2','Term 3'].filter(t=>!(sf.exam||{})[t]?.paid);
   const fullMonthlyTotal  = unpaidMonthCount * mAmt;
   const fullExamTotal     = unpaidExamTerms.reduce((a,t)=>a+examFees[t],0);
@@ -21276,7 +21486,7 @@ function openCollectFee(studentId){
       </div>
       <div style="text-align:right">
         ${hasCustom?'<span class="badge badge-gold badge-sm">Custom Fees</span>':''}
-        <div style="font-size:11px;color:var(--text-muted);margin-top:3px">${mPaid}/12 months paid</div>
+        <div style="font-size:11px;color:var(--text-muted);margin-top:3px">${mPaid}/${12-feeStartMonth(s)} months paid</div>
       </div>
     </div>
     <div style="margin-top:10px;background:white;border-radius:8px;padding:8px 10px;display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;text-align:center">
@@ -21683,12 +21893,12 @@ function collectFullYearPayment(studentId){
   if(!s){toast('Student not found','error');return;}
   const fees=ls('fees')||{};
   const sf=fees[studentId]||{};
-  const cm=currMonth();
+  const cm=feeMonthIdx(s.session);
   const mAmt=getEffectiveFee(studentId,'monthly',s.class);
 
   // Find unpaid months (all 12 months Jan-Dec)
   const unpaidMonths=[];
-  for(let m=0;m<=11;m++){
+  for(let m=feeStartMonth(s);m<=11;m++){
     const mf=(sf.monthly||{})[m];
     if(!mf||!mf.paid) unpaidMonths.push(m);
   }
@@ -21914,7 +22124,7 @@ function _doFilterFeeStudents(){
   const cls = document.getElementById('feeClassFilter')?.value||'';
   const status = document.getElementById('feeStatusFilter')?.value||'';
   const session = getActiveSession();
-  const cm = currMonth();
+  const cm = feeMonthIdx(session);
   let students = (ls('students')||[]).filter(s=>s.session===session);
   if(cls) students = students.filter(s=>s.class===cls);
   if(q) students = students.filter(s=>(s.name+s.phone+String(s.roll)+s.studentId).toLowerCase().includes(q));
@@ -21926,7 +22136,7 @@ function _doFilterFeeStudents(){
       const admTotal=getEffectiveFee(s.id,'admission',s.class);
       const admPaid=sf.admissionPaid||0;
       const mPaid=Object.values(sf.monthly||{}).filter(x=>x.paid).length;
-      const allMonthsPaid = mPaid>=cm+1;
+      const allMonthsPaid = mPaid>=feeActiveMonths(s,cm);
       const admDone = admPaid>=admTotal;
       if(status==='paid') return admDone && allMonthsPaid;
       if(status==='due') return !admDone || !allMonthsPaid;
@@ -21962,7 +22172,7 @@ function _doFilterFeeStudents(){
       const admPaid=sf.admissionPaid||0;
       const admRemain=Math.max(0,admTotal-admPaid);
       const mPaid=Object.values(sf.monthly||{}).filter(x=>x.paid).length;
-      const mDue=(cm+1)-mPaid;
+      const mDue=feeActiveMonths(s,cm)-mPaid;
       const hasCustom=sf.customFee&&Object.values(sf.customFee).some(v=>v!=null);
       const admOk = admRemain<=0;
       return `<tr>
@@ -22401,9 +22611,13 @@ function openAddStudent(){
     </div>
   </div>
   <div class="form-group"><label>Academic Year (Session)</label>
-    <select id="asSession" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
+    <select id="asSession" onchange="feeStartHintUpdate('as')" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
       ${(ls('sessions')||['2025','2026','2027','2028']).map(s=>`<option ${s===session?'selected':''}>${s}</option>`).join('')}
     </select>
+  </div>
+  <div class="form-group"><label>Date of Admission <span style="font-weight:600;color:#9aa8c0">— monthly fees start from this month</span></label>
+    <input id="asAdmDate" type="date" value="${today()}" oninput="feeStartHintUpdate('as')" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
+    <div id="asAdmHint" style="font-size:11px;font-weight:700;color:#0d9488;margin-top:4px"></div>
   </div>
 
   ${renderStudentSectionHTML('as','S',sVals)}
@@ -22416,6 +22630,7 @@ function openAddStudent(){
     {label:'<i class="fas fa-user-plus"></i> Save Student', cls:'btn-primary', onclick:'saveNewStudent()'},
     {label:'Cancel', cls:'btn-outline', onclick:'closeModal()'}
   ], 'modal-lg');
+  setTimeout(()=>feeStartHintUpdate('as'),60);
 }
 
 function saveNewStudent(){
@@ -22443,6 +22658,7 @@ function saveNewStudent(){
     name, roll: parseInt(roll)||roll,
     class: cls, section, session,
     ...values,
+    admissionDate: document.getElementById('asAdmDate')?.value||today(),
     createdAt: today()
   };
   students.push(newStudent);
@@ -22484,9 +22700,13 @@ function openEditStudent(id){
     </div>
   </div>
   <div class="form-group"><label>Academic Year (Session)</label>
-    <select id="esSession" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
+    <select id="esSession" onchange="feeStartHintUpdate('es')" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
       ${(ls('sessions')||['2025','2026','2027','2028']).map(sess=>`<option ${sess===s.session?'selected':''}>${sess}</option>`).join('')}
     </select>
+  </div>
+  <div class="form-group"><label>Date of Admission <span style="font-weight:600;color:#9aa8c0">— monthly fees start from this month (leave empty = January)</span></label>
+    <input id="esAdmDate" type="date" value="${esc(s.admissionDate||'')}" oninput="feeStartHintUpdate('es')" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px">
+    <div id="esAdmHint" style="font-size:11px;font-weight:700;color:#0d9488;margin-top:4px"></div>
   </div>
 
   ${renderStudentSectionHTML('es','S',sVals)}
@@ -22499,6 +22719,7 @@ function openEditStudent(id){
     {label:'<i class="fas fa-save"></i> Update Student', cls:'btn-primary', onclick:`saveEditStudent('${id}')`},
     {label:'Cancel', cls:'btn-outline', onclick:'closeModal()'}
   ], 'modal-lg');
+  setTimeout(()=>feeStartHintUpdate('es'),60);
 }
 
 function saveEditStudent(id){
@@ -22526,7 +22747,8 @@ function saveEditStudent(id){
     ...students[idx],
     name, roll: parseInt(roll)||roll,
     class: cls, section, session,
-    ...values
+    ...values,
+    admissionDate: document.getElementById('esAdmDate')?.value||''
   };
   ss('students', students);
   closeModal();
