@@ -1408,6 +1408,15 @@ const SUBJECTS_DEFAULT = ["Bengali","English","Mathematics","Science","Social Sc
 const CLASSES = ["Lower Nursery A","Lower Nursery B","Upper Nursery A","Upper Nursery B","Preparatory","Class 1 A","Class 1 B","Class 2","Class 3","Class 4","Class 5","Class 6","Class 7","Class 8"];
 
 function ls(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
+// Read-only cached read: parses a key only when its stored text has changed.
+// Use ONLY where the result is never modified (fee calculations that run once per student).
+const _roCache={};
+function lsRO(k){
+  const raw=localStorage.getItem(k), c=_roCache[k];
+  if(c&&c.raw===raw) return c.val;
+  let v=null; try{ v=JSON.parse(raw); }catch{ v=null; }
+  _roCache[k]={raw,val:v}; return v;
+}
 function ss(k,v){
   localStorage.setItem(k,JSON.stringify(v));
   if(typeof cloudPushKey==='function' && typeof CLOUD_SYNC_KEYS!=='undefined' && CLOUD_SYNC_KEYS.includes(k)) cloudPushKey(k);
@@ -2329,8 +2338,17 @@ function renderPage(p){
 //  DASHBOARD
 // ===========================
 function renderDashboard(){
-  if(currentUser && currentUser.role==='teacher') return renderTeacherDashboard();
-  return renderAdminDashboard();
+  try{
+    if(currentUser && currentUser.role==='teacher') return renderTeacherDashboard();
+    return renderAdminDashboard();
+  }catch(e){
+    console.error('Dashboard error:',e);
+    return `<div class="card" style="padding:26px;max-width:640px;margin:30px auto;text-align:center">
+      <div style="font-size:40px">⚠️</div>
+      <div style="font-size:17px;font-weight:900;color:#1a3a6b;margin:8px 0">Dashboard could not be displayed</div>
+      <div style="font-size:13px;color:#6b7a99;margin-bottom:12px">All other menu pages still work. Please tell the developer this message:</div>
+      <code style="display:block;background:#fef2f2;color:#b91c1c;padding:10px;border-radius:8px;font-size:12px;word-break:break-word">${String(e&&e.message||e).replace(/[<>&]/g,'')}</code></div>`;
+  }
 }
 
 // ── LIVE CLASS STATUS (which class/subject/teacher is running right now, and
@@ -2959,7 +2977,6 @@ function renderAdminDashboard(){
   // ── Fee calculations (same canonical logic as Fee Register / Due Report) ──
   let totalCollected=0,admDue=0,monthlyDue=0,overdue=0,examDue=0;
   sessStudents.forEach(st=>{
-    const sf=fees[st.id]||{};
     const t=computeStudentFeeTotals(st);
     admDue+=t.admDue;
     monthlyDue+=t.monthlyDueAmt;
@@ -4826,22 +4843,41 @@ function openFeeCollection(studentId){
 // ===========================
 // Teaching vs non-teaching staff — records without staffType are treated
 // as Teaching (backward-compatible with everything added before this field).
-function getTeachingStaff(){ return (ls('teachers')||[]).filter(t=>t.staffType!=='Non-Teaching'); }
-function getNonTeachingStaff(){ return (ls('teachers')||[]).filter(t=>t.staffType==='Non-Teaching'); }
+// Staff can be Deactivated (left the school) and re-activated when they re-join. Deactivated staff keep their
+// record + salary history but disappear from routines, attendance, marks entry, salary import and login.
+function isStaffActive(t){ return (t.status||'Active')!=='Deactivated'; }
+function getActiveStaffAll(){ return (ls('teachers')||[]).filter(isStaffActive); }
+function getTeachingStaff(){ return (ls('teachers')||[]).filter(t=>t.staffType!=='Non-Teaching'&&isStaffActive(t)); }
+function getNonTeachingStaff(){ return (ls('teachers')||[]).filter(t=>t.staffType==='Non-Teaching'&&isStaffActive(t)); }
+// the staff currently listed on the Staff page (type tab + status filter)
+function getStaffShown(){
+  const all=ls('teachers')||[];
+  const st=window._staffStatus==='deactivated'?'deactivated':'active', ty=window._staffFilter||'all';
+  const byStatus=all.filter(t=>st==='deactivated'?!isStaffActive(t):isStaffActive(t));
+  return ty==='teaching'?byStatus.filter(t=>t.staffType!=='Non-Teaching'):ty==='nonteaching'?byStatus.filter(t=>t.staffType==='Non-Teaching'):byStatus;
+}
 const STAFF_CATEGORIES=['Office Staff','Accountant / Clerk','Cleaning Staff','Security / Guard','Peon / Helper','Librarian','Driver','Other'];
 
 function renderTeachers(){
-  const teachers=ls('teachers')||[];
+  const everyone=ls('teachers')||[];
+  const statusF=window._staffStatus==='deactivated'?'deactivated':'active';
+  const nActive=everyone.filter(isStaffActive).length, nLeft=everyone.length-nActive;
+  const nLeftT=everyone.filter(t=>!isStaffActive(t)&&t.staffType!=='Non-Teaching').length;
+  const nLeftNT=nLeft-nLeftT;
+  const teachers=everyone.filter(t=>statusF==='deactivated'?!isStaffActive(t):isStaffActive(t));
   const teaching=teachers.filter(t=>t.staffType!=='Non-Teaching');
   const nonTeaching=teachers.filter(t=>t.staffType==='Non-Teaching');
   const sal=t=>parseFloat(t.monthlySalary)||0;
   const filter=window._staffFilter||'all';
   const shown = filter==='teaching'?teaching : filter==='nonteaching'?nonTeaching : teachers;
-  // total of the staff CURRENTLY SHOWN (changes with the All / Teaching / Non-Teaching tab)
-  const totalSalary  = shown.reduce((s,t)=>s+sal(t),0);
-  const teachingSal  = teaching.reduce((s,t)=>s+sal(t),0);
-  const nonTeachSal  = nonTeaching.reduce((s,t)=>s+sal(t),0);
-  const salLabel = filter==='teaching'?'Teaching Staff Monthly Salary' : filter==='nonteaching'?'Non-Teaching Staff Monthly Salary' : 'Total Monthly Salary';
+  // total of the staff CURRENTLY SHOWN; staff who have left are not paid, so they are only totalled in the Deactivated view
+  const payable = statusF==='deactivated' ? shown : shown.filter(isStaffActive);
+  const totalSalary  = payable.reduce((s,t)=>s+sal(t),0);
+  const teachingSal  = payable.filter(t=>t.staffType!=='Non-Teaching').reduce((s,t)=>s+sal(t),0);
+  const nonTeachSal  = payable.filter(t=>t.staffType==='Non-Teaching').reduce((s,t)=>s+sal(t),0);
+  const salLabel = statusF==='deactivated'
+    ? (filter==='teaching'?'Teaching — salary they used to get':filter==='nonteaching'?'Non-Teaching — salary they used to get':'Salary they used to get (Deactivated)')
+    : (filter==='teaching'?'Teaching Staff Monthly Salary' : filter==='nonteaching'?'Non-Teaching Staff Monthly Salary' : 'Total Monthly Salary');
   return `
   <div class="section-header">
     <div class="section-title"><i class="fas fa-users" style="color:var(--gold)"></i> Staff Management</div>
@@ -4850,15 +4886,21 @@ function renderTeachers(){
       ${filter==='all'&&teaching.length&&nonTeaching.length?`<span style="background:#f1f5f9;color:#475569;padding:6px 12px;border-radius:8px;font-weight:700;font-size:12px">👩‍🏫 ₹${teachingSal.toLocaleString('en-IN')} + 🧹 ₹${nonTeachSal.toLocaleString('en-IN')}</span>`:''}
       ${shown.length?`<button class="btn btn-outline" onclick="printStaffList()"><i class="fas fa-list"></i> Print Staff List (A4)</button>`:''}
       ${shown.length?`<button class="btn btn-outline" onclick="openPaySlip('all')"><i class="fas fa-print"></i> Print All Pay Slips</button>`:''}
+      <select class="staff-view" onchange="setStaffView(this.value)" title="Choose which staff to show">
+        <option value="active" ${statusF==='active'?'selected':''}>👥 All Staff (${nActive})</option>
+        <option value="left_all" ${statusF==='deactivated'&&filter==='all'?'selected':''}>🔴 Deactivated — All (${nLeft})</option>
+        <option value="left_teaching" ${statusF==='deactivated'&&filter==='teaching'?'selected':''}>🔴 Deactivated Teachers (${nLeftT})</option>
+        <option value="left_nonteaching" ${statusF==='deactivated'&&filter==='nonteaching'?'selected':''}>🔴 Deactivated Non-Teaching (${nLeftNT})</option>
+      </select>
       <button class="btn btn-primary" onclick="openAddTeacher(null,'Teaching')"><i class="fas fa-plus"></i> Add Teacher</button>
       <button class="btn btn-gold" onclick="openAddTeacher(null,'Non-Teaching')"><i class="fas fa-user-plus"></i> Add Staff</button>
     </div>
   </div>
-  <div class="tabs no-print" style="margin-bottom:14px">
+  ${statusF==='active'?`<div class="tabs no-print" style="margin-bottom:14px">
     <button class="tab ${filter==='all'?'active':''}" onclick="setStaffFilter('all')">All Staff (${teachers.length})</button>
     <button class="tab ${filter==='teaching'?'active':''}" onclick="setStaffFilter('teaching')">👩‍🏫 Teaching (${teaching.length})</button>
     <button class="tab ${filter==='nonteaching'?'active':''}" onclick="setStaffFilter('nonteaching')">🧹 Non-Teaching (${nonTeaching.length})</button>
-  </div>
+  </div>`:`<div class="no-print" style="margin-bottom:12px;font-size:13px;font-weight:800;color:#b91c1c">🔴 Deactivated staff — ${filter==='teaching'?'Teachers':filter==='nonteaching'?'Non-Teaching':'All'} (${shown.length}) <span style="font-weight:600;color:#6b7280">· their last salary is kept · use Re-activate when they re-join</span></div>`}
   <style>
     /* compact Staff table — fits the screen without a sideways scroll bar */
     .staff-tbl{font-size:12px!important;min-width:0!important;width:100%}
@@ -4868,6 +4910,12 @@ function renderTeachers(){
     .staff-tbl .badge{font-size:10px!important;padding:2px 7px!important;white-space:normal}
     .staff-tbl .tag{font-size:10px!important;padding:1px 6px!important;margin:1px 2px 1px 0}
     .staff-tbl td.act{white-space:nowrap}
+    .staff-view{padding:8px 12px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px;font-weight:800;color:#1a3a6b;background:#fff;cursor:pointer}
+    .staff-status{padding:4px 6px;border-radius:7px;font-family:inherit;font-size:11px;font-weight:800;cursor:pointer;border:1.5px solid}
+    .staff-status.st-active{background:#f0fdf4;color:#15803d;border-color:#86efac}
+    .staff-status.st-off{background:#fef2f2;color:#b91c1c;border-color:#fca5a5}
+    .staff-tbl tr.staff-left td{background:#fafafa!important;color:#6b7280}
+    .staff-tbl tr.staff-left td strong{color:#6b7280}
     .staff-tbl td.act .btn-sm{padding:4px 8px!important;font-size:11px!important;min-height:0!important;gap:4px}
   </style>
   <div class="card">
@@ -4878,41 +4926,126 @@ function renderTeachers(){
           ${shown.length?shown.map(t=>{
             const isTeaching=t.staffType!=='Non-Teaching';
             return `
-          <tr>
-            <td><strong>${esc(t.name)}</strong></td>
+          <tr class="${isStaffActive(t)?'':'staff-left'}">
+            <td><strong>${esc(t.name)}</strong>${!isStaffActive(t)?`<div style="font-size:10px;color:#b91c1c;font-weight:700">Left${t.leftDate?' on '+esc(t.leftDate):''}${t.leftReason?' · '+esc(t.leftReason):''}</div>`:(t.rejoinDate?`<div style="font-size:10px;color:#15803d;font-weight:700">Re-joined ${esc(t.rejoinDate)}</div>`:'')}</td>
             <td>${isTeaching?'<span class="badge badge-info">👩‍🏫 Teaching</span>':'<span class="badge" style="background:#ede9fe;color:#5b21b6">🧹 Non-Teaching</span>'}</td>
             <td><span class="badge badge-info">${esc(t.designation||'—')}</span></td>
             <td style="font-weight:800;color:${t.monthlySalary?'#991b1b':'#94a3b8'}">
-              ${sal(t)?`₹${sal(t).toLocaleString('en-IN')}`:'<span style="color:#94a3b8">Not set</span>'}
+              ${sal(t)?`₹${sal(t).toLocaleString('en-IN')}`:'<span style="color:#94a3b8">Not set</span>'}${!isStaffActive(t)&&sal(t)?'<div style="font-size:9.5px;font-weight:700;color:#6b7280">last salary</div>':''}
             </td>
             <td>${isTeaching?((t.classes||[]).map(c=>`<span class="tag">${c}</span>`).join('')||'—'):`<span class="badge" style="background:#f1f5f9;color:#475569">${esc(t.staffCategory||'—')}</span>`}</td>
             <td>${t.username?`<span class="badge badge-info">${esc(t.username)}</span>`:'<span class="text-muted text-xs">No login</span>'}</td>
             <td style="white-space:nowrap">${t.phone||'—'}</td>
             <td class="act">
               <button class="btn btn-sm btn-success" onclick="openPaySlip('${t.id}')" title="Print Pay Slip"><i class="fas fa-file-invoice-dollar"></i> Pay Slip</button>
+              ${isStaffActive(t)
+                ?`<button class="btn btn-sm btn-outline" style="color:#b91c1c;border-color:#fca5a5" onclick="openStaffDeactivate('${t.id}')" title="Deactivate (left the school)"><i class="fas fa-user-slash"></i> Deactivate</button>`
+                :`<button class="btn btn-sm btn-success" onclick="openStaffReactivate('${t.id}')" title="Re-activate (re-joined)"><i class="fas fa-user-check"></i> Re-activate</button>`}
+              <button class="btn btn-sm btn-outline" onclick="openStaffHistory('${t.id}')" title="Join / leave &amp; salary history"><i class="fas fa-history"></i></button>
               <button class="btn btn-sm btn-warning" onclick="openEditTeacher('${t.id}')"><i class="fas fa-edit"></i></button>
               <button class="btn btn-sm btn-danger" onclick="deleteTeacher('${t.id}')"><i class="fas fa-trash"></i></button>
             </td>
-          </tr>`;}).join(''):'<tr><td colspan="8" class="text-center text-muted" style="padding:30px">No staff in this category yet</td></tr>'}
+          </tr>`;}).join(''):`<tr><td colspan="8" class="text-center text-muted" style="padding:30px">${statusF==='deactivated'?'No deactivated staff':'No staff in this category yet'}</td></tr>`}
         </tbody>
       </table>
     </div>
   </div>`;
 }
 function setStaffFilter(f){ window._staffFilter=f; showPage('teachers'); }
+function setStaffStatus(v){ window._staffStatus=v; showPage('teachers'); }
+// top dropdown: All Staff (active) · Deactivated — All / Teachers / Non-Teaching
+function setStaffView(v){
+  if(v==='active'){ window._staffStatus='active'; window._staffFilter='all'; }
+  else { window._staffStatus='deactivated'; window._staffFilter=v==='left_teaching'?'teaching':v==='left_nonteaching'?'nonteaching':'all'; }
+  showPage('teachers');
+}
+
+// ───────────────────── ACTIVE / DEACTIVATED ─────────────────────
+function staffStatusChange(id,val){
+  const t=(ls('teachers')||[]).find(x=>x.id===id); if(!t) return;
+  if(val==='Deactivated' && isStaffActive(t)) openStaffDeactivate(id);
+  else if(val==='Active' && !isStaffActive(t)) openStaffReactivate(id);
+  else showPage('teachers');
+}
+function openStaffDeactivate(id){
+  const t=(ls('teachers')||[]).find(x=>x.id===id); if(!t) return;
+  const inp='padding:9px 10px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
+  openModal(`Deactivate — ${t.name}`,`
+    <div style="background:#fef2f2;border:1.5px solid #fca5a5;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#7f1d1d">
+      ${esc(t.name)} (${esc(t.designation||'—')}) will be marked as <b>left</b>. The record and the salary of <b>${(parseFloat(t.monthlySalary)||0)?'₹'+(parseFloat(t.monthlySalary)||0).toLocaleString('en-IN'):'—'}</b> stay saved, so you can re-activate later without creating the account again.
+      ${t.username?'<br>Their ERP login will be blocked until they are re-activated.':''}</div>
+    <div class="form-row">
+      <div class="form-group"><label>Last working date</label><input id="stDate" type="date" value="${today()}" style="${inp}"></div>
+      <div class="form-group"><label>Reason <span style="font-weight:400;color:#94a3b8">optional</span></label><input id="stReason" placeholder="e.g. Resigned, Left for other job" style="${inp}"></div>
+    </div>`,
+    [{label:'<i class="fas fa-user-slash"></i> Deactivate',cls:'btn-danger',onclick:`staffApplyStatus('${id}','Deactivated')`},{label:'Cancel',cls:'btn-outline',onclick:`closeModal();showPage('teachers')`}]);
+}
+function openStaffReactivate(id){
+  const t=(ls('teachers')||[]).find(x=>x.id===id); if(!t) return;
+  const inp='padding:9px 10px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
+  const last=parseFloat(t.monthlySalary)||0;
+  openModal(`Re-activate — ${t.name}`,`
+    <div style="background:#f0fdf4;border:1.5px solid #86efac;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#14532d">
+      ${esc(t.name)} left${t.leftDate?' on <b>'+esc(t.leftDate)+'</b>':''}${t.leftReason?' ('+esc(t.leftReason)+')':''}.
+      Salary they used to get: <b>${last?'₹'+last.toLocaleString('en-IN'):'not recorded'}</b>. The old record is used again — no new account needed.</div>
+    <div class="form-row">
+      <div class="form-group"><label>Re-joining date</label><input id="stDate" type="date" value="${today()}" style="${inp}"></div>
+      <div class="form-group"><label>Monthly salary now (₹)</label><input id="stSalary" type="number" min="0" value="${last||''}" style="${inp}"></div>
+    </div>`,
+    [{label:'<i class="fas fa-user-check"></i> Re-activate',cls:'btn-success',onclick:`staffApplyStatus('${id}','Active')`},{label:'Cancel',cls:'btn-outline',onclick:`closeModal();showPage('teachers')`}]);
+}
+function staffApplyStatus(id,status){
+  const teachers=ls('teachers')||[], users=ls('users')||[];
+  const idx=teachers.findIndex(x=>x.id===id); if(idx<0) return;
+  const t=teachers[idx];
+  const date=document.getElementById('stDate')?.value||today();
+  if(!Array.isArray(t.statusHistory)){
+    t.statusHistory=[]; if(t.createdAt) t.statusHistory.push({status:'Joined',date:t.createdAt,salary:parseFloat(t.monthlySalary)||0});
+  }
+  if(status==='Deactivated'){
+    const reason=(document.getElementById('stReason')?.value||'').trim();
+    t.status='Deactivated'; t.leftDate=date; t.leftReason=reason;
+    t.statusHistory.push({status:'Deactivated',date,reason,salary:parseFloat(t.monthlySalary)||0});
+  } else {
+    const newSal=parseFloat(document.getElementById('stSalary')?.value);
+    if(isFinite(newSal)&&newSal>=0) t.monthlySalary=newSal;
+    t.status='Active'; t.rejoinDate=date;
+    t.statusHistory.push({status:'Re-joined',date,salary:parseFloat(t.monthlySalary)||0});
+  }
+  const u=users.find(x=>x.id===id||x.teacherId===id); if(u) u.active=(status==='Active');
+  ss('teachers',teachers); ss('users',users);
+  closeModal(); toast(status==='Deactivated'?`${t.name} deactivated`:`${t.name} is active again ✅`);
+  showPage('teachers');
+}
+function openStaffHistory(id){
+  const t=(ls('teachers')||[]).find(x=>x.id===id); if(!t) return;
+  const h=Array.isArray(t.statusHistory)?t.statusHistory.slice():[];
+  if(!h.length&&t.createdAt) h.push({status:'Joined',date:t.createdAt,salary:parseFloat(t.monthlySalary)||0});
+  const col={Joined:'#1d4ed8','Re-joined':'#15803d',Deactivated:'#b91c1c'};
+  openModal(`History — ${t.name}`,`
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+      <span style="background:${isStaffActive(t)?'#f0fdf4':'#fef2f2'};color:${isStaffActive(t)?'#15803d':'#b91c1c'};padding:5px 12px;border-radius:8px;font-weight:800;font-size:12px">${isStaffActive(t)?'🟢 Active':'🔴 Deactivated'}</span>
+      <span style="background:#fee2e2;color:#991b1b;padding:5px 12px;border-radius:8px;font-weight:800;font-size:12px">${isStaffActive(t)?'Monthly salary':'Last monthly salary'}: ${(parseFloat(t.monthlySalary)||0)?'₹'+(parseFloat(t.monthlySalary)||0).toLocaleString('en-IN'):'Not set'}</span></div>
+    ${h.length?`<table style="width:100%;border-collapse:collapse;font-size:12.5px"><thead><tr style="background:#f1f5f9"><th style="padding:7px 9px;text-align:left;color:#334155">Date</th><th style="padding:7px 9px;text-align:left;color:#334155">Event</th><th style="padding:7px 9px;text-align:right;color:#334155">Monthly salary</th></tr></thead><tbody>
+      ${h.map(e=>`<tr style="border-bottom:1px solid #e2e8f0"><td style="padding:7px 9px">${esc(e.date||'—')}</td><td style="padding:7px 9px;font-weight:800;color:${col[e.status]||'#334155'}">${esc(e.status)}${e.reason?`<div style="font-weight:600;font-size:11px;color:#6b7280">${esc(e.reason)}</div>`:''}</td><td style="padding:7px 9px;text-align:right;font-weight:700">${e.salary?'₹'+Number(e.salary).toLocaleString('en-IN'):'—'}</td></tr>`).join('')}</tbody></table>`
+    :'<div style="padding:18px;text-align:center;color:#94a3b8">No join / leave events recorded yet.</div>'}`,
+    [{label:'Close',cls:'btn-outline',onclick:'closeModal()'}]);
+}
 
 // ───────────────────────── STAFF LIST (A4) ─────────────────────────
 function printStaffList(){
-  const all=ls('teachers')||[];
   const filter=window._staffFilter||'all';
-  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  const shown=getStaffShown();
   if(!shown.length){ toast('No staff to print','error'); return; }
   const sal=t=>parseFloat(t.monthlySalary)||0;
   const money=n=>'₹ '+n.toLocaleString('en-IN');
-  const total=shown.reduce((a,t)=>a+sal(t),0);
-  const tSal=shown.filter(t=>t.staffType!=='Non-Teaching').reduce((a,t)=>a+sal(t),0);
+  const stl=(window._staffStatus||'active');
+  const pay=stl==='deactivated'?shown:shown.filter(isStaffActive);
+  const total=pay.reduce((a,t)=>a+sal(t),0);
+  const tSal=pay.filter(t=>t.staffType!=='Non-Teaching').reduce((a,t)=>a+sal(t),0);
   const nSal=total-tSal;
-  const title=filter==='teaching'?'Teaching Staff List':filter==='nonteaching'?'Non-Teaching Staff List':'All Staff List';
+  const stSuffix=stl==='deactivated'?' (Deactivated)':stl==='all'?' (Active + Deactivated)':'';
+  const title=(filter==='teaching'?'Teaching Staff List':filter==='nonteaching'?'Non-Teaching Staff List':'All Staff List')+stSuffix;
   const rows=shown.map((t,i)=>{
     const teaching=t.staffType!=='Non-Teaching';
     return `<tr><td class="c">${i+1}</td><td><b>${esc(t.name)}</b></td><td>${teaching?'Teaching':'Non-Teaching'}</td><td>${esc(t.designation||'—')}</td>
@@ -4946,7 +5079,7 @@ function printStaffList(){
     <div class="meta"><span>Total staff: <b>${shown.length}</b></span><span>Printed on: ${printedOn}</span></div>
     <table><thead><tr><th class="c">#</th><th>Name</th><th>Type</th><th>Designation</th><th>${filter==='teaching'?'Class':filter==='nonteaching'?'Category':'Class / Category'}</th><th>Phone</th><th class="r">Monthly Salary</th></tr></thead>
     <tbody>${rows}
-      <tr class="total"><td colspan="6" style="text-align:right">Total Monthly Salary</td><td class="r">${money(total)}</td></tr></tbody></table>
+      <tr class="total"><td colspan="6" style="text-align:right">${stl==='deactivated'?'Total (last monthly salary)':'Total Monthly Salary'+(stl==='all'?' (active staff)':'')}</td><td class="r">${money(total)}</td></tr></tbody></table>
     ${filter==='all'&&tSal>0&&nSal>0?`<div class="sub">Teaching staff: <b>${money(tSal)}</b> &nbsp;·&nbsp; Non-teaching staff: <b>${money(nSal)}</b></div>`:''}
     <div class="foot"><div>Prepared by: __________________</div><div>Principal: __________________</div></div>
   </body></html>`);
@@ -4967,7 +5100,7 @@ function payslipWords(n){
 function openPaySlip(who){
   const all=ls('teachers')||[];
   const filter=window._staffFilter||'all';
-  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  const shown=getStaffShown();
   const list=who==='all'?shown:all.filter(t=>t.id===who);
   if(!list.length){ toast('No staff found','error'); return; }
   if(who!=='all' && !(parseFloat(list[0].monthlySalary)>0)){ toast(`Monthly salary is not set for ${list[0].name} — click Edit and enter it first`,'error'); return; }
@@ -4990,7 +5123,7 @@ function openPaySlip(who){
 function doPrintPaySlips(who){
   const all=ls('teachers')||[];
   const filter=window._staffFilter||'all';
-  const shown=filter==='teaching'?getTeachingStaff():filter==='nonteaching'?getNonTeachingStaff():all;
+  const shown=getStaffShown();
   let list=who==='all'?shown:all.filter(t=>t.id===who);
   list=list.filter(t=>parseFloat(t.monthlySalary)>0);
   if(!list.length){ toast('No staff with a monthly salary set','error'); return; }
@@ -5213,6 +5346,7 @@ function saveTeacher(editId){
       classes,subjects,teachAssignments,createdAt:today()});
     if(wantsLogin) users.push({id,username,password,name,role:'teacher',teacherId:id,active:true});
   }
+  teachers.filter(t=>t.status==='Deactivated').forEach(t=>{ const u=users.find(x=>x.id===t.id||x.teacherId===t.id); if(u) u.active=false; });
   ss('teachers',teachers);ss('users',users);
   toast((isNT?'Staff':'Teacher')+' saved ✅');closeModal();showPage('teachers');
 }
@@ -5453,7 +5587,7 @@ Children's Paradise School</textarea>
 //  recomputing from the generic class fee structure.
 // ─────────────────────────────────────────────────────
 function computeStudentFeeTotals(s){
-  const fees = ls('fees')||{};
+  const fees = lsRO('fees')||{};
   const sf   = fees[s.id]||{};
   const cm   = feeMonthIdx(s.session); // 0-indexed current month
 
@@ -6274,7 +6408,7 @@ function renderCbSalary(m, y){
 
 function openCbSalaryForm(editId){
   const rec = editId ? (cbAll('salary').find(e=>e.id===editId)||{}) : {};
-  const teachers = ls('teachers')||[];
+  const teachers = getActiveStaffAll();
   openModal(editId?'Edit Salary Entry':'Add Salary Entry',`
   <div class="form-row">
     <div class="form-group"><label>Employee Name *</label>
@@ -6332,7 +6466,7 @@ function saveCbSalaryEntry(editId){
 
 function autoImportTeacherSalaries(){
   const {m, y} = getCbFilters();
-  const teachers = ls('teachers')||[];
+  const teachers = getActiveStaffAll();
   if(!teachers.length){ toast('No teachers added yet','error'); return; }
   const existing = cbAll('salary');
   const dateStr = `${y}-${String(m+1).padStart(2,'0')}-01`;
@@ -11424,7 +11558,7 @@ function getAffectedPeriodsToday(){
   const dateKey=today();
   const day=CURRENT_ROUTINE_DAY;
   const routine=ls('routine')||{};
-  const teachers=ls('teachers')||[];
+  const teachers=getActiveStaffAll();
   const assignments=getSubstituteAssignments();
   const absentTeachers=teachers.filter(t=>isTeacherAbsentOn(t.name,dateKey,day));
   const affected=[];
@@ -14522,7 +14656,7 @@ function printStillInSchool(){
 
 
 function renderTeacherMarks(){
-  const teachers = ls('teachers')||[];
+  const teachers = getActiveStaffAll();
   return `
   <div class="section-header">
     <div class="section-title"><i class="fas fa-user-check" style="color:var(--gold)"></i> Teacher Marks Entry</div>
@@ -15068,7 +15202,7 @@ function tmSendReminder(teacherId, cls, subject){
 
 function getAllPendingMarksItems(){
   const term = document.getElementById('tmTerm')?.value||'1';
-  const teachers = (ls('teachers')||[]).filter(t=>getEffectiveTeacherAssignments(t).length);
+  const teachers = getActiveStaffAll().filter(t=>getEffectiveTeacherAssignments(t).length);
   const items=[];
   teachers.forEach(t=>{
     getEffectiveTeacherAssignments(t).forEach(a=>{
@@ -15110,7 +15244,7 @@ function tmRemindAllSequential(){
 }
 
 function tmGenerateAllTeachers(){
-  const teachers = (ls('teachers')||[]).filter(t=>getEffectiveTeacherAssignments(t).length);
+  const teachers = getActiveStaffAll().filter(t=>getEffectiveTeacherAssignments(t).length);
   if(!teachers.length){ toast('No teachers with class/subject assignments found','error'); return; }
   if(typeof XLSX==='undefined'){ toast('Excel library failed to load — check your internet connection','error'); return; }
   const teacherSel = document.getElementById('tmTeacher');
@@ -15183,7 +15317,7 @@ function tmMarksStatus(cls, term, subjectKey, subjectHasOral){
 }
 function renderMarksCollectionStatus(){
   const term = document.getElementById('tmTerm')?.value||'1';
-  const teachers = (ls('teachers')||[]).filter(t=>getEffectiveTeacherAssignments(t).length);
+  const teachers = getActiveStaffAll().filter(t=>getEffectiveTeacherAssignments(t).length);
   const dl = daysRemainingInfo();
 
   // Task Dashboard header stats
@@ -16048,7 +16182,7 @@ function loadWholeSchoolRoutine(){
   const routine  = ls('routine')||{};
   const pt       = getPeriodTimings();
   const classes  = getAllClasses();
-  const teachers = ls('teachers')||[];
+  const teachers = getActiveStaffAll();
   const box = document.getElementById('wsrBody');
   if(!box) return;
   if(!classes.length){ box.innerHTML=emptyState('📋','No classes defined','Add classes in Class Manager'); return; }
@@ -17630,8 +17764,8 @@ if(!ls('academicHistory')) ss('academicHistory',{});
 //  V5-CORE: Get effective fee (custom > class > global)
 // ─────────────────────────────────────────────────────
 function getEffectiveFee(studentId, feeType, cls) {
-  const fees   = ls('fees') || {};
-  const fs     = ls('feeStructure') || {};
+  const fees   = lsRO('fees') || {};
+  const fs     = lsRO('feeStructure') || {};
   const sf     = fees[studentId] || {};
   const custom = sf.customFee || {};
   const cf     = (fs.classFees || {})[cls] || {};
@@ -18265,7 +18399,7 @@ function getActiveFollowUp(studentId){
   return list.length?list[list.length-1]:null;
 }
 function findClassTeachers(className){
-  return (ls('teachers')||[]).filter(t=>(t.classes||[]).includes(className));
+  return getActiveStaffAll().filter(t=>(t.classes||[]).includes(className));
 }
 
 // ── Badges ──
@@ -19626,6 +19760,8 @@ function exportTCRegisterCSV(){
 
 function renderNeedAttention(){
   const session=getActiveSession();
+  const isTeacher = !!(currentUser && currentUser.role==='teacher');
+  const teacherObj = isTeacher ? (ls('teachers')||[]).find(x=>x.id===currentUser.id||x.id===currentUser.teacherId) : null;
   const myClasses = teacherObj?.classes||[];
   const classes = isTeacher ? myClasses : getAllClasses();
   const cfg=getAttentionSettings();
