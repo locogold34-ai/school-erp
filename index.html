@@ -1408,6 +1408,51 @@ const SUBJECTS_DEFAULT = ["Bengali","English","Mathematics","Science","Social Sc
 const CLASSES = ["Lower Nursery A","Lower Nursery B","Upper Nursery A","Upper Nursery B","Preparatory","Class 1 A","Class 1 B","Class 2","Class 3","Class 4","Class 5","Class 6","Class 7","Class 8"];
 
 function ls(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
+// ── PRINTING WITHOUT POP-UP WINDOWS ──────────────────────────────────────────
+// Printing used to open a separate browser window, call print() and close it. Afterwards the browser can leave the
+// main page "half focused" so dropdowns (select boxes) stop opening. Now the page to print is written into a hidden
+// frame INSIDE this page, printed, and removed — the main window never loses focus.
+function restorePageFocus(){
+  try{
+    window.focus();
+    const a=document.activeElement;
+    if(a && a!==document.body && typeof a.blur==='function') a.blur();
+  }catch(e){}
+}
+function openPrintFrame(){
+  const f=document.createElement('iframe');
+  f.setAttribute('aria-hidden','true'); f.tabIndex=-1; f.title='print';
+  f.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
+  document.body.appendChild(f);
+  const win=f.contentWindow, doc=f.contentDocument;
+  let removed=false, timer=null;
+  const cleanup=()=>{ if(removed) return; removed=true; clearTimeout(timer); try{ f.remove(); }catch(e){} restorePageFocus(); };
+  return {
+    get document(){ return doc; },
+    get closed(){ return removed; },
+    focus(){},
+    print(){
+      try{ win.addEventListener('afterprint',cleanup); win.focus(); win.print(); }catch(e){ console.error('print failed',e); }
+      setTimeout(restorePageFocus,400);
+      timer=setTimeout(cleanup,10*60*1000);              // safety: never leave the frame behind
+    },
+    close(){ clearTimeout(timer); timer=setTimeout(cleanup,60*1000); }   // normally removed by 'afterprint'
+  };
+}
+// Preview windows that are still real pop-ups (Hall Tickets, ID cards, Report cards …): give the page its focus back when they close.
+(function(){
+  const _open=window.open;
+  window.open=function(){
+    const w=_open.apply(window,arguments);
+    try{
+      if(w && arguments[0]===''){
+        const iv=setInterval(()=>{ if(w.closed){ clearInterval(iv); restorePageFocus(); } },500);
+        setTimeout(()=>clearInterval(iv),6*60*60*1000);
+      }
+    }catch(e){}
+    return w;
+  };
+})();
 // Read-only cached read: parses a key only when its stored text has changed.
 // Use ONLY where the result is never modified (fee calculations that run once per student).
 const _roCache={};
@@ -2173,6 +2218,7 @@ const NAV_ALL=[
   {id:'sessionSettings',icon:'fas fa-layer-group',label:'Session Settings',roles:['principal']},
   {id:'syllabus',icon:'fas fa-book',label:'Syllabus',roles:['principal','teacher']},
   {id:'admitCard',icon:'fas fa-id-badge',label:'Admit Cards',roles:['principal']},
+  {id:'seatNumber',icon:'fas fa-chair',label:'Seat Numbers',roles:['principal']},
   {id:'performance',icon:'fas fa-chart-line',label:'Performance Analysis',roles:['principal','teacher']},
   {id:'top10',icon:'fas fa-trophy',label:'Top 10 Result Board',roles:['principal','teacher']},
   {id:'examMgmt',icon:'fas fa-clipboard-list',label:'Exam Management',roles:['principal','teacher']},
@@ -2201,7 +2247,7 @@ function buildNav(){
   const groups = [
     { label:'📊 Overview', pages:['dashboard','schoolToday','studentSearch'] },
     { label:'👨‍🎓 Students & Parents', pages:['students','needAttention','continuation','panchayatMap','transferCert','promotion','conduct','coCurricular','ptmBooking'] },
-    { label:'📚 Academic', pages:['attendance','monthlyAttendance','examRegister','teacherMarks','marks','reportCard','performance','top10','routine','syllabus','examMgmt','hallTicket','admitCard','lessonPlan','logbook'] },
+    { label:'📚 Academic', pages:['attendance','monthlyAttendance','examRegister','teacherMarks','marks','reportCard','performance','top10','routine','syllabus','examMgmt','hallTicket','admitCard','seatNumber','lessonPlan','logbook'] },
     { label:'👥 Staff', pages:['teachers','teacherWorkload','substitute'] },
     { label:'🎒 Student Dismissal', pages:['dismissal','myDismissal'] },
     { label:'💰 Finance', pages:['feeCollection','dueReport','dueNotice','feeRegister','cashBook','feeSettings','allTransactions','finance','stock'] },
@@ -2228,7 +2274,7 @@ function buildNav(){
 
 function showPage(pageId){
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('active',n.dataset.page===pageId));
-  const titles={dashboard:'Dashboard',schoolToday:'School Today',substituteHistory:'Substitute History',students:'Student Management',needAttention:'Students Need Attention',continuation:'Student Continuation',teachers:'Staff Management',feeCollection:'Fee Collection',feeSettings:'Fee Settings',dueReport:'Due Report',dueNotice:'Due Notice Cards',feeRegister:'Fee Register',cashBook:'Society Cash Book',attendance:'Daily Attendance',examRegister:'Student Exam Register',marks:'Marks & Results',reportCard:'Report Card',routine:'Class Routine',notices:'Notice Board',calendar:'School Calendar',stock:'Stock & Shop',finance:'Financial Analysis',promotion:'Session Promotion',idCard:'ID Card Generator',dataManagement:'Data Management',settings:'Settings',academicSettings:'Class Manager & Academic Settings',sessionSettings:'Session Settings',syllabus:'Syllabus Manager',admitCard:'Admit Cards',performance:'Performance Analysis',monthlyAttendance:'Monthly Attendance Entry',allTransactions:'All Transactions',top10:'🏆 Top 10 Result Board',examMgmt:'📋 Exam Management',hallTicket:'🎫 Hall Ticket Generator',lessonPlan:'📖 Lesson Planning',logbook:'📓 Teaching Logbook',ptmBooking:'🤝 PTM Booking',conduct:'🛡️ Conduct & Discipline',coCurricular:'🏅 Co-Curricular Activities',substitute:'🔄 Substitute Teachers',helpdesk:'🎧 Helpdesk',complaints:'💬 Complaints',documents:'📁 Documents',assets:'💻 Asset Register',govDashboard:'🏛 Government ID Dashboard',govClassRecords:'🏛 Class-wise Government Records',govFollowUp:'⚠️ Pending Government ID Follow-up',govAgeVerification:'🎂 Age & Government Class Verification',studentSearch:'⚡ Fast Search'};
+  const titles={seatNumber:'Seat Numbers',dashboard:'Dashboard',schoolToday:'School Today',substituteHistory:'Substitute History',students:'Student Management',needAttention:'Students Need Attention',continuation:'Student Continuation',teachers:'Staff Management',feeCollection:'Fee Collection',feeSettings:'Fee Settings',dueReport:'Due Report',dueNotice:'Due Notice Cards',feeRegister:'Fee Register',cashBook:'Society Cash Book',attendance:'Daily Attendance',examRegister:'Student Exam Register',marks:'Marks & Results',reportCard:'Report Card',routine:'Class Routine',notices:'Notice Board',calendar:'School Calendar',stock:'Stock & Shop',finance:'Financial Analysis',promotion:'Session Promotion',idCard:'ID Card Generator',dataManagement:'Data Management',settings:'Settings',academicSettings:'Class Manager & Academic Settings',sessionSettings:'Session Settings',syllabus:'Syllabus Manager',admitCard:'Admit Cards',performance:'Performance Analysis',monthlyAttendance:'Monthly Attendance Entry',allTransactions:'All Transactions',top10:'🏆 Top 10 Result Board',examMgmt:'📋 Exam Management',hallTicket:'🎫 Hall Ticket Generator',lessonPlan:'📖 Lesson Planning',logbook:'📓 Teaching Logbook',ptmBooking:'🤝 PTM Booking',conduct:'🛡️ Conduct & Discipline',coCurricular:'🏅 Co-Curricular Activities',substitute:'🔄 Substitute Teachers',helpdesk:'🎧 Helpdesk',complaints:'💬 Complaints',documents:'📁 Documents',assets:'💻 Asset Register',govDashboard:'🏛 Government ID Dashboard',govClassRecords:'🏛 Class-wise Government Records',govFollowUp:'⚠️ Pending Government ID Follow-up',govAgeVerification:'🎂 Age & Government Class Verification',studentSearch:'⚡ Fast Search'};
   document.getElementById('topbarTitle').textContent=(pageId==='teacherWorkload'?'👨‍🏫 Teacher Dashboard':pageId==='dismissal'||pageId==='myDismissal'?'🎒 Student Dismissal':(titles[pageId]||pageId));
   const content=document.getElementById('mainContent');
   // Reset any leftover transitions, set opacity 0, render, then fade in
@@ -2309,6 +2355,7 @@ function renderPage(p){
     case 'sessionSettings': return renderSessionSettings();
     case 'syllabus': return renderSyllabus();
     case 'admitCard': return renderAdmitCard();
+    case 'seatNumber': return renderSeatNumber();
     case 'performance': return renderPerformance();
     case 'top10': return renderTop10();
     case 'examMgmt': return renderExamMgmt();
@@ -3945,7 +3992,7 @@ function printClassGovReport(){
   const filterMeta = filter ? GOV_BUCKET_META[filter] : null;
   const sessionYear = parseInt(session)||new Date().getFullYear();
   const ageRule = getGovAgeRuleTextForClass(cls, sessionYear);
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Government Report - ${esc(cls)}</title>
   <style>
     body{font-family:'Nunito',sans-serif;padding:24px;color:#1a2740}
@@ -4227,7 +4274,7 @@ function printGovAgeNote(studentId){
   const sessionYear=parseInt(session)||new Date().getFullYear();
   const rec=getGovRecord(studentId);
   const v=computeAgeVerification(s,sessionYear);
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Age Verification Note - ${esc(s.name)}</title>
   <style>body{font-family:'Nunito',sans-serif;padding:30px;color:#1a2740}.header{text-align:center;border-bottom:3px solid #1a3a6b;padding-bottom:14px;margin-bottom:20px}h1{font-size:20px;color:#1a3a6b;margin:0}h2{font-size:14px;color:#c9a84c;margin:4px 0 0}table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:10px}td{padding:8px;border:1px solid #d0dbe8}td:first-child{font-weight:700;width:38%;background:#f8faff}.footer{margin-top:50px;display:flex;justify-content:space-between;font-size:12px}@page{size:A4;margin:20mm}</style>
   </head><body>
@@ -4266,7 +4313,7 @@ function printGovAgeVerification(){
   else if(filterStatus==='unreviewed') printRows=rows.filter(r=>r.v.mismatch&&r.rec.ageVerificationStatus==='Not Reviewed');
   else if(filterStatus==='na') printRows=rows.filter(r=>!r.v.applicable);
   const filterLabel=GOV_AGE_FILTER_LABELS[filterStatus]||'';
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Age & Class Verification</title>
   <style>body{font-family:'Nunito',sans-serif;padding:24px;color:#1a2740}.header{text-align:center;border-bottom:3px solid #1a3a6b;padding-bottom:14px;margin-bottom:16px}h1{font-size:20px;color:#1a3a6b;margin:0}h2{font-size:13px;color:#c9a84c;margin:4px 0 0}table{width:100%;border-collapse:collapse;font-size:10px}th{background:#1a3a6b;color:white;padding:6px;text-align:left}td{padding:6px;border:1px solid #d0dbe8}.footer{margin-top:30px;display:flex;justify-content:space-between;font-size:11px}@page{size:A4 landscape;margin:12mm}</style>
   </head><body>
@@ -5052,7 +5099,7 @@ function printStaffList(){
       <td>${teaching?esc((t.classes||[]).join(', ')||'—'):esc(t.staffCategory||'—')}</td><td>${esc(t.phone||'—')}</td><td class="r">${sal(t)?money(sal(t)):'—'}</td></tr>`;
   }).join('');
   const printedOn=new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'});
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>
     @page{size:A4;margin:12mm}
     *{box-sizing:border-box;margin:0;padding:0}
@@ -5161,7 +5208,7 @@ function doPrintPaySlips(who){
       <div class="foot">Computer-generated pay slip · Printed on ${printedOn}</div>
     </div>`;
   }).join('');
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Pay Slip — ${MONTHS_FULL[mi]} ${yr}</title><style>
     @page{size:A4;margin:10mm}
     *{box-sizing:border-box;margin:0;padding:0}
@@ -5471,7 +5518,7 @@ function collectExamFee(studentId){
 function printElement(id){
   const el=document.getElementById(id);
   if(!el)return;
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Receipt</title>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
   <style>body{font-family:'Nunito',sans-serif;padding:20px}h2{font-family:'Playfair Display',serif}hr{border:1px dashed #ccc;margin:10px 0}.receipt-row{display:flex;justify-content:space-between;padding:3px 0;font-size:13px}.total{font-weight:900;font-size:15px}</style>
@@ -8311,8 +8358,9 @@ function openRoutineEditor(){
     if(currentVal && !opts.includes(currentVal)) opts = [currentVal, ...opts];
     return `<option value="">— Free —</option>` + opts.map(s=>`<option value="${esc(s)}"${s===currentVal?' selected':''}>${esc(s)}</option>`).join('');
   };
-  const tchOptsFor = (currentVal)=>{
-    let names = teachers.map(t=>t.name);
+  const tchOptsFor = (currentVal,d,pi)=>{
+    const busy = wsrBusyTeachers(d,pi,cls,routine);               // already teaching another class in this slot
+    let names = teachers.map(t=>t.name).filter(n=>!busy.has(n));
     if(currentVal && !names.includes(currentVal)) names = [currentVal, ...names];
     return `<option value="">— Teacher —</option>` + names.map(n=>`<option value="${esc(n)}"${n===currentVal?' selected':''}>${esc(n)}</option>`).join('');
   };
@@ -8348,7 +8396,7 @@ function openRoutineEditor(){
               </select>
               <select class="routineTeacher" data-day="${d}" data-period="${pi}"
                 style="width:100%;font-size:10px;padding:4px 5px;border:1.5px solid #d0dbe8;border-radius:5px;font-family:inherit;background:white">
-                ${tchOptsFor(cell.teacher||'')}
+                ${tchOptsFor(cell.teacher||'',d,pi)}
               </select>
             </td>`;
           }).join('')}
@@ -10788,7 +10836,7 @@ function clearAllData(){
 // ═══════════════════════════════════════════════════════════════════════
 //  CLOUD SYNC (Supabase) — auto-sync + manual backup/restore, multi-device
 // ═══════════════════════════════════════════════════════════════════════
-const CLOUD_SYNC_KEYS=['users','students','teachers','fees','attendance','marks','notices','calendar','stock','sales','expenses','routine','classSubjects','ageRanges','feeStructure','activeSession','receipts','idCardLayout','studentFollowUps','attentionSettings','academicHistory','syllabus','teacherAbsent','periodTimings','settings','sessions','substituteAssignments','examRegisterMarks','marksSourceLog','marksSubmissionDeadline','govRecords','govSubmissionHistory','govActivityLog','govAgeRules','transferCertificates','workloadThresholds','dismissal','dismissalSettings','promoBooks','promoPayments','promoSetup'];
+const CLOUD_SYNC_KEYS=['users','students','teachers','fees','attendance','marks','notices','calendar','stock','sales','expenses','routine','classSubjects','ageRanges','feeStructure','activeSession','receipts','idCardLayout','studentFollowUps','attentionSettings','academicHistory','syllabus','teacherAbsent','periodTimings','settings','sessions','substituteAssignments','examRegisterMarks','marksSourceLog','marksSubmissionDeadline','govRecords','govSubmissionHistory','govActivityLog','govAgeRules','transferCertificates','workloadThresholds','dismissal','dismissalSettings','promoBooks','promoPayments','promoSetup','classTeachers'];
 
 let _sbClient=null, _sbUser=null, _sbChannel=null, _sbPushTimers={}, _sbBusy=false;
 const _sbOrigin='dev_'+Math.random().toString(36).slice(2)+'_'+Date.now();
@@ -11069,34 +11117,10 @@ function renderSettings(){
   </div>
   ${isPrincipal?renderCloudSyncCard():''}
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
-    <div class="card">
-      <div class="card-title"><i class="fas fa-rupee-sign"></i> Fee Structure</div>
-      <div class="form-group"><label>Admission Fee (₹)</label><input id="fsAdm" type="number" value="${fs.admissionFee||500}"></div>
-      <div class="card-title" style="margin-top:12px"><i class="fas fa-calendar"></i> Monthly Fee by Class (₹)</div>
-      ${getAllClasses().map(c=>`
-      <div class="form-row" style="margin-bottom:8px">
-        <label style="display:flex;align-items:center;min-width:80px;font-size:13px;font-weight:700">${c}</label>
-        <input type="number" id="mFee_${c.replace(' ','_')}" value="${(fs.monthlyFee||{})[c]||300}" placeholder="300" style="padding:8px;border:2px solid var(--border);border-radius:8px;font-family:'Nunito',sans-serif">
-      </div>`).join('')}
-      <div class="card-title" style="margin-top:12px"><i class="fas fa-pen"></i> Exam Fee (₹)</div>
-      <div class="form-row">
-        <div class="form-group"><label>Term 1</label><input id="ef1" type="number" value="${fs.examFee?.term1||200}"></div>
-        <div class="form-group"><label>Term 2</label><input id="ef2" type="number" value="${fs.examFee?.term2||200}"></div>
-        <div class="form-group"><label>Term 3</label><input id="ef3" type="number" value="${fs.examFee?.term3||200}"></div>
-      </div>
-      <button class="btn btn-primary" onclick="saveFeeStructure()"><i class="fas fa-save"></i> Save Fee Structure</button>
-    </div>
-    <div class="card">
-      <div class="card-title"><i class="fas fa-birthday-cake"></i> Age Range by Class</div>
-      ${getAllClasses().map(c=>{const ar=ageRanges[c]||{min:5,max:15};return`
-      <div style="margin-bottom:8px">
-        <div style="font-size:12px;font-weight:700;margin-bottom:4px">${c}</div>
-        <div class="form-row">
-          <div class="form-group"><label>Min Age</label><input type="number" id="ageMin_${c.replace(' ','_')}" value="${ar.min}" style="padding:6px;border:2px solid var(--border);border-radius:6px;font-family:'Nunito',sans-serif"></div>
-          <div class="form-group"><label>Max Age</label><input type="number" id="ageMax_${c.replace(' ','_')}" value="${ar.max}" style="padding:6px;border:2px solid var(--border);border-radius:6px;font-family:'Nunito',sans-serif"></div>
-        </div>
-      </div>`}).join('')}
-      <button class="btn btn-primary" onclick="saveAgeRanges()"><i class="fas fa-save"></i> Save Age Ranges</button>
+    <div class="card" style="background:#f8faff">
+      <div class="card-title"><i class="fas fa-layer-group"></i> Classes, Teachers, Subjects, Age &amp; Fees</div>
+      <div style="font-size:12.5px;color:#475569;line-height:1.6">Create, rename or delete classes, and set each class's <b>class teacher, subjects, age criteria and fees</b> in <b>Academic Settings</b> (Class Manager). Press <b>Edit</b> on a class there.</div>
+      <button class="btn btn-primary" style="margin-top:12px" onclick="showPage('academicSettings')"><i class="fas fa-arrow-right"></i> Open Academic Settings</button>
     </div>
     ${isPrincipal?`
     <div class="card">
@@ -11277,14 +11301,11 @@ function forgotPassword(){
 function saveFeeStructure(){
   const fs=ls('feeStructure')||{};
   fs.admissionFee=parseFloat(document.getElementById('fsAdm').value)||500;
-  fs.monthlyFee={};
-  getAllClasses().forEach(c=>{
-    const inp=document.getElementById(`mFee_${c.replace(' ','_')}`);
-    if(inp)fs.monthlyFee[c]=parseFloat(inp.value)||300;
-  });
+  if(!fs.monthlyFee) fs.monthlyFee={};                       // keep every class's own monthly fee
+  fs.monthlyFee.default=parseFloat(document.getElementById('fsMon')?.value)||fs.monthlyFee.default||300;
   fs.examFee={term1:parseFloat(document.getElementById('ef1').value)||200,term2:parseFloat(document.getElementById('ef2').value)||200,term3:parseFloat(document.getElementById('ef3').value)||200};
   ss('feeStructure',fs);
-  toast('Fee structure saved!');
+  toast('Default fees saved!');
 }
 
 function saveAgeRanges(){
@@ -11905,6 +11926,134 @@ function deleteSyllabus(key){
 // ═══════════════════════════════════════════════════════════
 //  ADMIT CARD SYSTEM v11  — 8-per-A4, photo upload, modern UI
 // ═══════════════════════════════════════════════════════════
+// ═════════════ SEAT NUMBER SLIPS — 21 per A4 (3 × 7), same layout as the school's printed sheet ═════════════
+const SEAT_CSS=`
+  .seat{position:relative;width:64mm;height:38mm;border:.55mm solid #000;border-radius:5mm;padding:2.3mm 3.3mm;box-sizing:border-box;overflow:hidden;background:#fff;color:#000;font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif}
+  .seat .wm{position:absolute;left:50%;top:56%;transform:translate(-50%,-50%);height:30mm;max-width:40mm;object-fit:contain;opacity:.2;z-index:0}
+  .seat .t1{position:relative;z-index:1;text-align:center;font-weight:900;font-size:13.2pt;line-height:1.1;letter-spacing:.15px}
+  .seat .t2{position:relative;z-index:1;text-align:center;font-weight:600;font-size:9.4pt;margin-top:.9mm;line-height:1.15}
+  .seat .ln{position:relative;z-index:1;display:flex;align-items:flex-end;font-weight:700;font-size:9.6pt;margin-top:1.6mm;white-space:nowrap;line-height:1.1}
+  .seat .t2 + .ln{margin-top:6.6mm}
+  .seat .lb{flex:none;padding-right:.8mm}
+  .seat .lb.s{padding-left:1mm;font-size:9pt}
+  .seat .fill{flex:1;min-width:0;border-bottom:.38mm dotted #000;min-height:4mm;padding:0 1mm;font-weight:800;overflow:hidden;text-overflow:clip;white-space:nowrap}
+  .seat .fill.c{flex:2.3}
+  .seat .fill.sec{flex:none;width:7mm;padding:0 .3mm;text-align:center}
+`;
+function buildSeatSlip(s,ctx){
+  const logo=ctx.logo?`<img class="wm" src="${ctx.logo}">`:'';
+  const name=s?String(s.name||'').trim():'';
+  const fs=name.length>28?'7pt':name.length>22?'8pt':'';
+  // "Class 1 A" is written as Class: Class 1  /  Section: A  (like the paper form)
+  const grp=s?promoGroupOf(s.class||''):'', letter=s?promoSecOf(s.class||''):'';
+  const cls=s?(ctx.classDisplay||grp||s.class||''):'';
+  const sec=s?(ctx.section||s.section||letter||''):'';
+  const cfs=String(cls).length>14?'6.4pt':String(cls).length>10?'7pt':'';
+  const roll=s?(s.roll??''):'';
+  return `<div class="seat">${logo}
+    <div class="t1">CHILDREN'S PARADISE</div>
+    <div class="t2">${esc(ctx.term)}</div>
+    <div class="ln"><span class="lb">Name -</span><span class="fill" ${fs?`style="font-size:${fs}"`:''}>${esc(name)}</span></div>
+    <div class="ln"><span class="lb">Class -</span><span class="fill c" ${cfs?`style="font-size:${cfs}"`:''}>${esc(cls)}</span><span class="lb s">Section -</span><span class="fill sec">${esc(sec)}</span></div>
+    <div class="ln"><span class="lb">Roll no -</span><span class="fill">${esc(String(roll))}</span></div>
+  </div>`;
+}
+function seatCtx(){
+  const g=id=>(document.getElementById(id)?.value||'').trim();
+  const session=g('seatSession')||String(getActiveSession());
+  return { term:g('seatTerm')||('Annual Examination '+session), session, cls:g('seatClass'), section:g('seatSection'), classDisplay:g('seatClassDisplay'),
+           mode:(document.querySelector('input[name="seatMode"]:checked')?.value)||'filled', pages:Math.max(1,parseInt(g('seatPages'))||1),
+           logo:ls('schoolLogo')||(typeof SCHOOL!=='undefined'?SCHOOL.logo:'')||'' };
+}
+function seatStudents(ctx){
+  const order=getAllClasses();
+  let st=(ls('students')||[]).filter(s=>String(s.session)===String(ctx.session));
+  if(ctx.cls) st=st.filter(s=>s.class===ctx.cls);
+  return st.sort((a,b)=>(order.indexOf(a.class)-order.indexOf(b.class))||((parseInt(a.roll)||0)-(parseInt(b.roll)||0)));
+}
+function renderSeatNumber(){
+  const sessions=ls('sessions')||['2025','2026','2027','2028'];
+  const saved=ls('seatSettings')||{};
+  const act=String(getActiveSession());
+  const inp='width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:13px';
+  setTimeout(refreshSeatPreview,60);
+  return `
+  <div class="section-header">
+    <div class="section-title"><i class="fas fa-chair" style="color:var(--gold)"></i> Seat Number Slips</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-gold" onclick="printSeatNumbers()"><i class="fas fa-print"></i> Print Seat Numbers (21 per A4)</button></div>
+  </div>
+  <div style="display:grid;grid-template-columns:340px 1fr;gap:20px;align-items:start">
+    <div class="card" style="padding:18px">
+      <div style="font-weight:900;color:#1a3a6b;font-size:14px;margin-bottom:12px"><i class="fas fa-cog"></i> Slip Settings</div>
+      <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Exam Name <span style="font-size:10px;font-weight:400;color:#94a3b8">— shown under the school name</span></label>
+        <input id="seatTerm" list="seatTermList" value="${esc(saved.term||('Annual Examination '+act))}" oninput="refreshSeatPreview()" style="${inp};border:2.5px solid #2563eb;font-weight:800;color:#1a3a6b;background:#f0f4ff">
+        <datalist id="seatTermList">${[act,String(parseInt(act)-1)].map(y=>['1st Term Examination '+y,'2nd Term Examination '+y,'3rd Term Examination '+y,'Annual Examination '+y].map(t=>`<option value="${t}">`).join('')).join('')}</datalist>
+        <div style="font-size:11px;color:#2563eb;margin-top:4px">Use it for the 1st, 2nd and Annual exam</div></div>
+      <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Print</label>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:13px;font-weight:700">
+          <label style="cursor:pointer"><input type="radio" name="seatMode" value="filled" checked onchange="refreshSeatPreview()"> ✏️ With student details</label>
+          <label style="cursor:pointer"><input type="radio" name="seatMode" value="blank" onchange="refreshSeatPreview()"> ⬜ Blank slips (write by hand)</label></div></div>
+      <div id="seatFilledBox">
+        <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Session</label>
+          <select id="seatSession" onchange="refreshSeatPreview()" style="${inp}">${sessions.map(s=>`<option ${String(s)===act?'selected':''}>${s}</option>`).join('')}</select></div>
+        <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Class</label>
+          <select id="seatClass" onchange="refreshSeatPreview()" style="${inp}"><option value="">-- All Classes --</option>${getAllClasses().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+        <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Class shown on slip <span style="font-size:10px;font-weight:400;color:#94a3b8">(optional — e.g. IV)</span></label>
+          <input id="seatClassDisplay" value="${esc(saved.classDisplay||'')}" oninput="refreshSeatPreview()" placeholder="blank = class name" style="${inp}"></div>
+        <div class="form-group"><label style="font-weight:800;color:#1a3a6b">Section <span style="font-size:10px;font-weight:400;color:#94a3b8">(optional — blank = each student's own)</span></label>
+          <input id="seatSection" value="${esc(saved.section||'')}" oninput="refreshSeatPreview()" placeholder="e.g. A" style="${inp}"></div>
+      </div>
+      <div id="seatBlankBox" style="display:none"><div class="form-group"><label style="font-weight:800;color:#1a3a6b">Number of A4 pages</label>
+        <input id="seatPages" type="number" min="1" max="50" value="1" oninput="refreshSeatPreview()" style="${inp}"></div></div>
+    </div>
+    <div class="card" style="padding:18px">
+      <div style="font-weight:900;color:#1a3a6b;font-size:13px;margin-bottom:6px"><i class="fas fa-eye"></i> Preview</div>
+      <div id="seatInfo" style="font-size:12px;color:#64748b;margin-bottom:12px"></div>
+      <div id="seatPreview" style="background:#d1d5db;border-radius:10px;padding:18px;display:flex;justify-content:center"></div>
+    </div>
+  </div>`;
+}
+function refreshSeatPreview(){
+  const el=document.getElementById('seatPreview'); if(!el) return;
+  const c=seatCtx(); const blank=c.mode==='blank';
+  document.getElementById('seatFilledBox').style.display=blank?'none':'block';
+  document.getElementById('seatBlankBox').style.display=blank?'block':'none';
+  const st=blank?[]:seatStudents(c); const slips=blank?c.pages*21:Math.max(21,Math.ceil(st.length/21)*21);
+  const pages=slips/21;
+  document.getElementById('seatInfo').innerHTML=blank?`<b>${c.pages}</b> blank sheet${c.pages>1?'s':''} · 21 slips per A4 page`
+    :`<b>${st.length}</b> student${st.length===1?'':'s'}${c.cls?' in '+esc(c.cls):''} (session ${esc(c.session)}) → <b>${pages}</b> A4 page${pages>1?'s':''} · 21 slips per page`;
+  el.innerHTML=`<style>${SEAT_CSS}</style><div style="transform:scale(1.55);transform-origin:top center;margin-bottom:${Math.round(38*3.78*0.55)}px;">${buildSeatSlip(blank?null:(st[0]||null),c)}</div>`;
+}
+function printSeatNumbers(){
+  const c=seatCtx(); const blank=c.mode==='blank';
+  let list;
+  if(blank){ list=Array(c.pages*21).fill(null); }
+  else{
+    const st=seatStudents(c);
+    if(!st.length){ toast('No students found — choose a session / class','error'); return; }
+    list=st.slice(); while(list.length%21) list.push(null);          // unused slips on the last page stay blank
+  }
+  ss('seatSettings',{term:c.term,section:c.section,classDisplay:c.classDisplay});
+  let pagesHTML='';
+  for(let i=0;i<list.length;i+=21) pagesHTML+='<div class="pg">'+list.slice(i,i+21).map(s=>buildSeatSlip(s,c)).join('')+'</div>';
+  const pages=list.length/21;
+  const win=window.open('','_blank','width=980,height=760');
+  if(!win){ toast('Popup blocked! Allow popups for this page.','error'); return; }
+  win.document.open();
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Seat Numbers — ${esc(c.term)}</title><style>
+    *{box-sizing:border-box;margin:0;padding:0;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important}
+    body{font-family:Arial,sans-serif;background:#888;padding:10px}
+    .ctrl{display:flex;gap:10px;justify-content:center;margin-bottom:12px}
+    .pg{width:210mm;height:297mm;background:#fff;margin:0 auto 8px;padding:5mm;display:grid;grid-template-columns:repeat(3,64mm);grid-template-rows:repeat(7,38mm);justify-content:space-between;align-content:space-between;page-break-after:always;overflow:hidden}
+    ${SEAT_CSS}
+    @media print{body{background:#fff;padding:0}.ctrl{display:none!important}.pg{margin:0}@page{size:A4 portrait;margin:0}}
+  </style></head><body>
+    <div class="ctrl"><button onclick="window.print()" style="padding:11px 28px;background:#1a3a6b;color:#fff;border:none;border-radius:8px;font-weight:900;font-size:15px;cursor:pointer">&#128424; Print ${pages} A4 page${pages>1?'s':''}</button>
+    <button onclick="window.close()" style="padding:11px 20px;background:#e5e7eb;color:#374151;border:none;border-radius:8px;font-weight:800;cursor:pointer">&#10005; Close</button></div>
+    ${pagesHTML}</body></html>`);
+  win.document.close();
+}
+
 function renderAdmitCard(){
   const sessions = ls('sessions')||['2025','2026','2027','2028'];
   const logo  = ls('schoolLogo')||'';
@@ -13438,8 +13587,12 @@ function exportExamRegisterCSV(){
 function getClassTeacherMap(){
   const routine = ls('routine')||{};
   const classes = getAllClasses();
+  const explicit = ls('classTeachers')||{};            // set in Settings -> Manage Classes -> Edit
+  const staff = ls('teachers')||[];
   const map = {};
   classes.forEach(cls=>{
+    const t = explicit[cls] ? staff.find(x=>x.id===explicit[cls]&&isStaffActive(x)) : null;
+    if(t){ map[cls]=t.name; return; }
     for(const day of ROUTINE_DAYS){
       const cell = ((routine[cls]||{})[day]||{})[0];
       if(cell && cell.teacher){ map[cls]=cell.teacher; break; }
@@ -15642,7 +15795,7 @@ function isSchoolDay(){ return CURRENT_DAY_INDEX>=1 && CURRENT_DAY_INDEX<=5; }
 function renderAcademicSettings(){
   const classSubjects  = ls('classSubjects')||{};
   const teachers       = getTeachingStaff();
-  const customClasses  = ls('customClasses')||CLASSES;
+  const customClasses  = getAllClasses();
 
   return `
   <div class="section-header">
@@ -15650,60 +15803,7 @@ function renderAcademicSettings(){
   </div>
 
   <!-- ══ CLASS MANAGER ══ -->
-  <div class="card" style="margin-bottom:20px">
-    <div style="font-weight:900;font-size:15px;color:#1a3a6b;margin-bottom:4px"><i class="fas fa-layer-group" style="color:var(--gold)"></i> Manage Classes</div>
-    <div style="font-size:12px;color:#64748b;margin-bottom:16px">Add your own class names, rename or delete them. These names will appear everywhere in the ERP — student list, fee register, admit cards, routine etc.</div>
-
-    <!-- Add new class input -->
-    <div style="display:flex;gap:10px;margin-bottom:16px;align-items:flex-end;flex-wrap:wrap">
-      <div style="flex:1;min-width:200px">
-        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">New Class Name</label>
-        <input id="newClassName"
-          placeholder="e.g. Nursery, KG, Class 1, Class 1 A …"
-          style="width:100%;padding:11px 14px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;font-weight:700"
-          onkeydown="if(event.key==='Enter')addClass()">
-      </div>
-      <button class="btn btn-primary" style="padding:11px 22px;white-space:nowrap" onclick="addClass()">
-        <i class="fas fa-plus"></i> Add Class
-      </button>
-    </div>
-
-    <!-- Class chips grid -->
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px" id="classChipsGrid">
-      ${customClasses.length ? customClasses.map((c,idx)=>`
-      <div style="display:flex;align-items:center;gap:8px;background:#f0f4ff;border:2px solid #c9d8ef;border-radius:10px;padding:10px 14px;transition:.15s" id="classChip_${idx}">
-        <div style="width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#1a3a6b,#2563eb);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:13px;flex-shrink:0">${idx+1}</div>
-        <div id="classView_${idx}" style="flex:1;min-width:0">
-          <div style="font-weight:800;font-size:13px;color:#1a3a6b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c)}</div>
-          <div style="font-size:10px;color:#64748b">${(classSubjects[c]||[]).length} subject(s)</div>
-        </div>
-        <div style="display:flex;gap:4px;flex-shrink:0">
-          <button class="btn btn-xs btn-outline" title="Rename" onclick="renameClassInline(${idx},'${esc(c).replace(/'/g,"\\'")}')">
-            <i class="fas fa-pen"></i>
-          </button>
-          <button class="btn btn-xs btn-danger" title="Delete" onclick="deleteClass('${esc(c).replace(/'/g,"\\'")}')">
-            <i class="fas fa-trash"></i>
-          </button>
-        </div>
-      </div>`).join('') : `
-      <div style="grid-column:1/-1;text-align:center;padding:32px;color:#94a3b8;border:2px dashed #e2e8f0;border-radius:12px">
-        <i class="fas fa-layer-group" style="font-size:28px;display:block;margin-bottom:8px"></i>
-        No classes yet. Add your first class above.
-      </div>`}
-    </div>
-
-    <!-- Reorder hint -->
-    ${customClasses.length>1?`<div style="margin-top:12px;font-size:11px;color:#94a3b8"><i class="fas fa-info-circle"></i> Classes appear in all dropdowns in the order shown above. Use the reset button to restore defaults.</div>`:''}
-
-    <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-outline btn-sm" onclick="resetClassesToDefault()">
-        <i class="fas fa-undo"></i> Reset to Default Classes
-      </button>
-      <button class="btn btn-outline btn-sm" onclick="clearAllClasses()">
-        <i class="fas fa-trash"></i> Clear All & Start Fresh
-      </button>
-    </div>
-  </div>
+  ${buildClassManagerCard('academicSettings')}
 
   <!-- ══ SUBJECT MANAGER ══ -->
   <div class="card" style="margin-bottom:20px">
@@ -15763,19 +15863,81 @@ function renderAcademicSettings(){
   </div>`;
 }
 
+function classFeeInfo(cls){
+  const fs=ls('feeStructure')||{}; const cf=(fs.classFees||{})[cls]||{};
+  return {
+    monthly: cf.monthlyFee ?? fs.monthlyFee?.[cls] ?? fs.monthlyFee?.default ?? 300,
+    e1: cf.examFee1 ?? fs.examFee?.term1 ?? 200,
+    e2: cf.examFee2 ?? fs.examFee?.term2 ?? 200,
+    e3: cf.examFee3 ?? fs.examFee?.term3 ?? 200,
+    own: cf.monthlyFee!=null||cf.examFee1!=null||cf.examFee2!=null||cf.examFee3!=null
+  };
+}
+function getClassListForEdit(){ const s=ls('customClasses'); return Array.isArray(s)?s.slice():getAllClasses(); }
+function classMgrRefresh(){ showPage(document.getElementById('classMgrCard')?.dataset.page||'academicSettings'); }
+function buildClassManagerCard(page){
+  const list=getAllClasses();
+  const classSubjects=ls('classSubjects')||{};
+  const counts={}; (ls('students')||[]).forEach(s=>{ counts[s.class]=(counts[s.class]||0)+1; });
+  const ctMap=getClassTeacherMap(); const ageR=ls('ageRanges')||{};
+  const q=c=>esc(c).replace(/'/g,"\\'");
+  return `
+  <div class="card" id="classMgrCard" data-page="${page}" style="margin-bottom:20px">
+    <div style="font-weight:900;font-size:15px;color:#1a3a6b;margin-bottom:4px"><i class="fas fa-layer-group" style="color:var(--gold)"></i> Manage Classes <span style="font-size:12px;font-weight:700;color:#64748b">(${list.length} classes · ${(ls('students')||[]).length} students in total)</span></div>
+    <div style="font-size:12px;color:#64748b;margin-bottom:14px">Create, edit or delete the classes of <b>your</b> school. Press <b>Edit</b> on a class to change its name, choose the <b>class teacher</b>, add <b>subjects</b> and set the <b>age criteria</b>. The list is used everywhere in the ERP. A class that still has students cannot be deleted: promote or move those students first.</div>
+    <div style="display:flex;gap:10px;margin-bottom:16px;align-items:flex-end;flex-wrap:wrap">
+      <div style="flex:1;min-width:200px">
+        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">New Class Name</label>
+        <input id="newClassName" placeholder="e.g. KG, Class 5, Class 1 C …" style="width:100%;padding:11px 14px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;font-weight:700" onkeydown="if(event.key==='Enter')addClass()">
+      </div>
+      <button class="btn btn-primary" style="padding:11px 22px;white-space:nowrap" onclick="addClass()"><i class="fas fa-plus"></i> Create Class</button>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">
+      ${list.length?list.map((c,idx)=>`
+      <div style="background:#f0f4ff;border:2px solid #c9d8ef;border-radius:12px;padding:12px 14px">
+        <div style="display:flex;align-items:flex-start;gap:10px">
+          <div style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#1a3a6b,#2563eb);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;flex-shrink:0">${idx+1}</div>
+          <div style="flex:1;min-width:0">
+            <div style="font-weight:900;font-size:15px;color:#1a3a6b;line-height:1.3;word-break:break-word">${esc(c)}</div>
+            <div style="margin-top:3px;font-size:12px;font-weight:800;color:${counts[c]?'#0d9488':'#94a3b8'}"><i class="fas fa-user-graduate"></i> Total students: ${counts[c]||0}</div>
+            <div style="font-size:11.5px;color:#475569;margin-top:2px"><i class="fas fa-chalkboard-teacher" style="color:#c9a84c"></i> Class teacher: <b>${ctMap[c]?esc(ctMap[c]):'<span style="color:#94a3b8;font-weight:600">not assigned</span>'}</b></div>
+            <div style="font-size:11.5px;color:#475569"><i class="fas fa-book" style="color:#c9a84c"></i> ${(classSubjects[c]||[]).length?(classSubjects[c].length+' subject(s)'):'<span style="color:#94a3b8">default subjects</span>'} · <i class="fas fa-birthday-cake" style="color:#c9a84c"></i> ${ageR[c]?('Age '+ageR[c].min+'–'+ageR[c].max):'<span style="color:#94a3b8">age not set</span>'}</div>
+            <div style="font-size:11.5px;color:#475569"><i class="fas fa-rupee-sign" style="color:#c9a84c"></i> Monthly fee: <b>₹${Number(classFeeInfo(c).monthly).toLocaleString('en-IN')}</b></div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:10px;justify-content:flex-end;flex-wrap:wrap">
+          <button class="btn btn-xs btn-outline" title="Move up" ${idx===0?'disabled':''} onclick="moveClass('${q(c)}',-1)"><i class="fas fa-chevron-up"></i></button>
+          <button class="btn btn-xs btn-outline" title="Move down" ${idx===list.length-1?'disabled':''} onclick="moveClass('${q(c)}',1)"><i class="fas fa-chevron-down"></i></button>
+          <button class="btn btn-xs btn-primary" title="Edit name, class teacher, subjects, age" onclick="openClassEdit('${q(c)}')"><i class="fas fa-pen"></i> Edit</button>
+          <button class="btn btn-xs btn-danger" title="Delete class" onclick="deleteClass('${q(c)}')"><i class="fas fa-trash"></i> Delete</button>
+        </div>
+      </div>`).join(''):`<div style="grid-column:1/-1;text-align:center;padding:28px;color:#94a3b8;border:2px dashed #e2e8f0;border-radius:12px">No classes yet. Create your first class above.</div>`}
+    </div>
+    <div style="margin-top:12px;font-size:11px;color:#94a3b8"><i class="fas fa-info-circle"></i> Order matters: students are promoted from one class to the next one in this order. Use the arrows to arrange it (Lower Nursery → … → last class).</div>
+    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-outline btn-sm" onclick="resetClassesToDefault()"><i class="fas fa-undo"></i> Reset to Default Classes</button>
+    </div>
+  </div>`;
+}
+function moveClass(cls,dir){
+  const cc=getClassListForEdit(); const i=cc.indexOf(cls), j=i+dir;
+  if(i<0||j<0||j>=cc.length) return;
+  [cc[i],cc[j]]=[cc[j],cc[i]]; ss('customClasses',cc); classMgrRefresh();
+}
 function addClass(){
   const inp = document.getElementById('newClassName');
   const name = inp?.value.trim();
   if(!name){ toast('Type a class name first','error'); return; }
-  const cc = ls('customClasses')||[...CLASSES];
+  const cc = getClassListForEdit();
   if(cc.map(c=>c.toLowerCase()).includes(name.toLowerCase())){
     toast('This class already exists','error'); return;
   }
   cc.push(name);
   ss('customClasses', cc);
-  toast('\u2705 "'+name+'" added!');
+  toast('\u2705 Class "'+name+'" created — now set its teacher, subjects and age');
   if(inp) inp.value = '';
-  showPage('academicSettings');
+  classMgrRefresh();
+  setTimeout(()=>openClassEdit(name),80);
 }
 
 function renameClassInline(idx, oldName){
@@ -15796,59 +15958,168 @@ function renameClassInline(idx, oldName){
   setTimeout(()=>{ const el=document.getElementById('renameClassInput'); if(el){el.select();el.focus();} }, 100);
 }
 
+// Renames a class everywhere class names are stored. Returns the number of students updated.
+function renameClassCore(oldName,newName){
+  const cc=getClassListForEdit(); const idx=cc.indexOf(oldName);
+  if(idx>=0) cc[idx]=newName; ss('customClasses',cc);
+  const mv=(key)=>{ const o=ls(key); if(o&&typeof o==='object'&&!Array.isArray(o)&&(oldName in o)){ o[newName]=o[oldName]; delete o[oldName]; ss(key,o); } };
+  ['classSubjects','ageRanges','classTeachers','routine','promoBooks'].forEach(mv);
+  const fs=ls('feeStructure');
+  if(fs){ let ch=false; ['monthlyFee','classFees'].forEach(k=>{ if(fs[k]&&(oldName in fs[k])){ fs[k][newName]=fs[k][oldName]; delete fs[k][oldName]; ch=true; } }); if(ch) ss('feeStructure',fs); }
+  const ps=ls('promoSetup'); if(ps){ let ch=false; Object.keys(ps).forEach(y=>{ if(ps[y]&&(oldName in ps[y])){ ps[y][newName]=ps[y][oldName]; delete ps[y][oldName]; ch=true; } }); if(ch) ss('promoSetup',ps); }
+  const students=ls('students')||[]; let changed=0;
+  students.forEach(s=>{ if(s.class===oldName){ s.class=newName; changed++; } });
+  if(changed) ss('students',students);
+  const tch=ls('teachers')||[]; let tc=false;
+  tch.forEach(t=>{ if(Array.isArray(t.classes)&&t.classes.includes(oldName)){ t.classes=t.classes.map(c=>c===oldName?newName:c); tc=true; } });
+  if(tc) ss('teachers',tch);
+  return changed;
+}
 function doRenameClass(oldName){
   const newName = document.getElementById('renameClassInput')?.value.trim();
   if(!newName){ toast('Enter new name','error'); return; }
   if(newName===oldName){ closeModal(); return; }
+  if(getClassListForEdit().some(c=>c.toLowerCase()===newName.toLowerCase())){ toast('A class with this name already exists','error'); return; }
+  const changed=renameClassCore(oldName,newName);
+  toast('\u2705 Renamed "'+oldName+'" \u2192 "'+newName+'"'+(changed?' ('+changed+' student'+(changed>1?'s':'')+' updated)':''));
+  closeModal(); classMgrRefresh();
+}
 
-  // Rename in customClasses
-  let cc = ls('customClasses')||[...CLASSES];
-  const idx = cc.indexOf(oldName);
-  if(idx>=0) cc[idx] = newName;
-  ss('customClasses', cc);
-
-  // Rename in classSubjects
-  const cs = ls('classSubjects')||{};
-  if(cs[oldName]){ cs[newName]=cs[oldName]; delete cs[oldName]; ss('classSubjects',cs); }
-
-  // Rename in students
-  const students = ls('students')||[];
-  let changed = 0;
-  students.forEach(s=>{ if(s.class===oldName){ s.class=newName; changed++; } });
-  if(changed>0) ss('students',students);
-
-  toast('\u2705 Renamed "'+oldName+'" \u2192 "'+newName+'"'+(changed?' ('+changed+' student'+( changed>1?'s':'')+' updated)':''));
-  closeModal();
-  showPage('academicSettings');
+// ───────────── EDIT CLASS: name · class teacher · subjects · age criteria ─────────────
+let _clsEdit=null;
+function openClassEdit(cls){
+  if(!getAllClasses().includes(cls)){ toast('Class not found','error'); return; }
+  const saved=(ls('classSubjects')||{})[cls];
+  const subjects=(saved&&saved.length?saved:SUBJECTS_DEFAULT.map(n=>({name:n,teacherId:''}))).map(s=>({name:s.name,teacherId:s.teacherId||''}));
+  const age=(ls('ageRanges')||{})[cls]||{};
+  const ctId=(ls('classTeachers')||{})[cls]||'';
+  _clsEdit={cls,subjects,dirty:false,usingDefault:!(saved&&saved.length)};
+  const teachers=getTeachingStaff();
+  const fee=classFeeInfo(cls);
+  const stu=(ls('students')||[]).filter(s=>s.class===cls).length;
+  const inp='padding:9px 10px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
+  const sec='font-size:12px;font-weight:900;color:#0d1f3c;margin:14px 0 6px;padding-top:12px;border-top:1px solid #e2e8f0';
+  openModal(`Edit Class — ${cls}`,`
+    <div style="background:#f0f4ff;border-radius:10px;padding:8px 12px;font-size:12px;color:#1a3a6b;font-weight:700;margin-bottom:6px">${stu} student${stu===1?'':'s'} in this class</div>
+    <div class="form-group"><label style="font-weight:800">Class Name</label><input id="ceName" value="${esc(cls)}" style="${inp};font-weight:800"></div>
+    <div style="${sec}">👩‍🏫 Class Teacher</div>
+    <select id="ceTeacher" style="${inp}"><option value="">— Not assigned —</option>
+      ${teachers.map(t=>`<option value="${t.id}" ${t.id===ctId?'selected':''}>${esc(t.name)}${t.designation?' — '+esc(t.designation):''}</option>`).join('')}</select>
+    <div style="${sec}">📚 Subjects <span style="font-weight:600;color:#94a3b8">${_clsEdit.usingDefault?'(default list — edit it for this class)':''}</span></div>
+    <div id="ceSubjects"></div>
+    <div style="display:grid;grid-template-columns:1.3fr 1fr auto;gap:8px;margin-top:8px;background:#fffbeb;padding:8px;border-radius:8px">
+      <input id="ceNewSub" placeholder="New subject name" style="${inp}" onkeydown="if(event.key==='Enter')clsEditAddSub()">
+      <select id="ceNewSubT" style="${inp}"><option value="">Teacher (optional)</option>${teachers.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select>
+      <button class="btn btn-primary btn-sm" onclick="clsEditAddSub()"><i class="fas fa-plus"></i> Add</button>
+    </div>
+    <div style="${sec}">💰 Fee Structure <span style="font-weight:600;color:#94a3b8">(fees of this class — a box left empty uses the default of the Fee Settings page)</span></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px">
+      <div class="form-group" style="margin:0"><label>Monthly fee (₹)</label><input id="ceFeeMon" type="number" min="0" value="${fee.monthly}" style="${inp}"></div>
+      <div class="form-group" style="margin:0"><label>Exam fee — Term 1 (₹)</label><input id="ceFeeE1" type="number" min="0" value="${fee.e1}" style="${inp}"></div>
+      <div class="form-group" style="margin:0"><label>Exam fee — Term 2 (₹)</label><input id="ceFeeE2" type="number" min="0" value="${fee.e2}" style="${inp}"></div>
+      <div class="form-group" style="margin:0"><label>Exam fee — Term 3 (₹)</label><input id="ceFeeE3" type="number" min="0" value="${fee.e3}" style="${inp}"></div>
+    </div>
+    <div class="form-group" style="margin:10px 0 0;max-width:290px"><label>Admission fee for session ${getActiveSession()} (₹)</label><input id="ceFeeAdm" type="number" min="0" value="${getClassAdmissionFee(cls,getActiveSession())}" style="${inp}"></div>
+    <div style="font-size:11px;color:#94a3b8;margin-top:4px">Books and the admission fee for other years: Session Promotion → Admission &amp; Books Setup.</div>
+    <div style="${sec}">🎂 Age Criteria <span style="font-weight:600;color:#94a3b8">(used to check a student's age for this class)</span></div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="form-group" style="margin:0"><label>Minimum age (years)</label><input id="ceAgeMin" type="number" min="0" max="25" value="${age.min??''}" placeholder="e.g. 3" style="${inp}"></div>
+      <div class="form-group" style="margin:0"><label>Maximum age (years)</label><input id="ceAgeMax" type="number" min="0" max="25" value="${age.max??''}" placeholder="e.g. 5" style="${inp}"></div>
+    </div>`,
+    [{label:'<i class="fas fa-save"></i> Save Class',cls:'btn-primary',onclick:'saveClassEdit()'},{label:'Cancel',cls:'btn-outline',onclick:'closeModal()'}],'modal-lg');
+  clsEditRenderSubjects();
+  setTimeout(()=>{ const el=document.getElementById('ceName'); if(el){ el.focus(); el.select(); } },120);
+}
+function clsEditRenderSubjects(){
+  const el=document.getElementById('ceSubjects'); if(!el||!_clsEdit) return;
+  const teachers=getTeachingStaff();
+  const inp='padding:7px 9px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
+  el.innerHTML=_clsEdit.subjects.length?_clsEdit.subjects.map((s,i)=>`
+    <div style="display:grid;grid-template-columns:1.3fr 1fr auto;gap:8px;margin-bottom:6px;align-items:center">
+      <input value="${esc(s.name)}" onchange="clsEditSubChange(${i},'name',this.value)" style="${inp};font-weight:700">
+      <select onchange="clsEditSubChange(${i},'teacherId',this.value)" style="${inp}"><option value="">No teacher</option>
+        ${teachers.map(t=>`<option value="${t.id}" ${t.id===s.teacherId?'selected':''}>${esc(t.name)}</option>`).join('')}</select>
+      <button class="btn btn-xs btn-danger" onclick="clsEditDelSub(${i})" title="Remove subject"><i class="fas fa-trash"></i></button>
+    </div>`).join(''):`<div style="padding:12px;text-align:center;color:#94a3b8;border:1.5px dashed #e2e8f0;border-radius:8px;font-size:12px">No subjects yet — add one below.</div>`;
+}
+function clsEditSubChange(i,f,v){ if(!_clsEdit) return; _clsEdit.subjects[i][f]=f==='name'?String(v).trim():v; _clsEdit.dirty=true; }
+function clsEditDelSub(i){ if(!_clsEdit) return; _clsEdit.subjects.splice(i,1); _clsEdit.dirty=true; clsEditRenderSubjects(); }
+function clsEditAddSub(){
+  if(!_clsEdit) return;
+  const name=(document.getElementById('ceNewSub')?.value||'').trim();
+  if(!name){ toast('Enter the subject name','error'); return; }
+  if(_clsEdit.subjects.some(s=>s.name.toLowerCase()===name.toLowerCase())){ toast('This subject is already in the list','error'); return; }
+  _clsEdit.subjects.push({name,teacherId:document.getElementById('ceNewSubT')?.value||''}); _clsEdit.dirty=true;
+  document.getElementById('ceNewSub').value=''; document.getElementById('ceNewSubT').value='';
+  clsEditRenderSubjects(); document.getElementById('ceNewSub')?.focus();
+}
+function saveClassEdit(){
+  const m=_clsEdit; if(!m) return;
+  const old=m.cls;
+  const newName=(document.getElementById('ceName')?.value||'').trim();
+  if(!newName){ toast('Class name cannot be empty','error'); return; }
+  const minV=document.getElementById('ceAgeMin')?.value, maxV=document.getElementById('ceAgeMax')?.value;
+  const hasAge=(minV!==''&&minV!=null)||(maxV!==''&&maxV!=null);
+  let ageMin=parseInt(minV), ageMax=parseInt(maxV);
+  if(hasAge){
+    if(isNaN(ageMin)||isNaN(ageMax)){ toast('Enter both minimum and maximum age (or leave both empty)','error'); return; }
+    if(ageMin>ageMax){ toast('Minimum age cannot be more than maximum age','error'); return; }
+  }
+  const subs=m.subjects.filter(s=>s.name);
+  let final=old;
+  if(newName!==old){
+    if(getClassListForEdit().some(c=>c.toLowerCase()===newName.toLowerCase()&&c!==old)){ toast('A class with this name already exists','error'); return; }
+    renameClassCore(old,newName); final=newName;
+  }
+  // class teacher
+  const ct=ls('classTeachers')||{}; const tid=document.getElementById('ceTeacher')?.value||'';
+  if(tid){ ct[final]=tid; const tch=ls('teachers')||[]; const t=tch.find(x=>x.id===tid);
+    if(t){ t.classes=Array.isArray(t.classes)?t.classes:[]; if(!t.classes.includes(final)){ t.classes.push(final); ss('teachers',tch); } } }
+  else delete ct[final];
+  ss('classTeachers',ct);
+  // subjects
+  if(m.dirty||!m.usingDefault){ const cs=ls('classSubjects')||{}; cs[final]=subs; ss('classSubjects',cs); }
+  // fee structure of the class
+  {
+    const num=id=>{ const v=document.getElementById(id)?.value; const n=parseFloat(v); return (v===''||v==null||isNaN(n)||n<0)?null:n; };
+    const fs=ls('feeStructure')||{}; if(!fs.classFees) fs.classFees={}; if(!fs.monthlyFee) fs.monthlyFee={};
+    const cf=fs.classFees[final]||{};
+    const mon=num('ceFeeMon'), e1=num('ceFeeE1'), e2=num('ceFeeE2'), e3=num('ceFeeE3');
+    cf.monthlyFee=mon; cf.examFee1=e1; cf.examFee2=e2; cf.examFee3=e3;
+    fs.classFees[final]=cf;
+    if(mon!=null) fs.monthlyFee[final]=mon; else delete fs.monthlyFee[final];
+    ss('feeStructure',fs);
+    const adm=num('ceFeeAdm'); if(adm!=null) setClassAdmissionFee(final,adm,getActiveSession());
+  }
+  // age criteria
+  const ar=ls('ageRanges')||{}; if(hasAge) ar[final]={min:ageMin,max:ageMax}; else delete ar[final]; ss('ageRanges',ar);
+  _clsEdit=null; closeModal();
+  toast('✅ Class "'+final+'" saved'); classMgrRefresh();
 }
 
 function deleteClass(cls){
-  const students = (ls('students')||[]).filter(s=>s.class===cls);
-  const msg = students.length
-    ? 'Delete class "'+cls+'"?\n\n'+students.length+' student(s) are in this class.\nTheir class will be cleared but they will NOT be deleted.'
-    : 'Delete class "'+cls+'"? Its subjects will also be removed.';
-  if(!confirm(msg)) return;
-  const cc = (ls('customClasses')||[...CLASSES]).filter(c=>c!==cls);
-  ss('customClasses', cc);
+  const n=(ls('students')||[]).filter(s=>s.class===cls).length;
+  if(n){ alert('"'+cls+'" still has '+n+' student'+(n>1?'s':'')+'.\n\nPromote or move them to another class first, then delete this class.'); return; }
+  if(!confirm('Delete class "'+cls+'"?\nIts subject list will also be removed.')) return;
+  ss('customClasses', getClassListForEdit().filter(c=>c!==cls));
   const cs = ls('classSubjects')||{};
-  delete cs[cls];
-  ss('classSubjects', cs);
-  toast('"'+cls+'" deleted','warning');
-  showPage('academicSettings');
+  if(cls in cs){ delete cs[cls]; ss('classSubjects', cs); }
+  toast('Class "'+cls+'" deleted','warning');
+  classMgrRefresh();
 }
 
 function resetClassesToDefault(){
   if(!confirm('Reset to default class list?\n\nYour custom classes will be replaced with the default list. Student records will NOT be changed.')) return;
   ss('customClasses', [...CLASSES]);
   toast('Reset to default classes');
-  showPage('academicSettings');
+  classMgrRefresh();
 }
 
 function clearAllClasses(){
   if(!confirm('Clear ALL classes?\n\nYou can then add your own from scratch.\nStudent records will NOT be deleted.')) return;
   ss('customClasses', []);
   toast('All classes cleared. Add your own now.','warning');
-  showPage('academicSettings');
+  classMgrRefresh();
 }
 
 // Helper: get the current classes list
@@ -16190,11 +16461,6 @@ function loadWholeSchoolRoutine(){
   const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
   const PERIODS = [0,1,2,3,4]; // Period 1..5
 
-  const tchOptsHTML=(currentVal)=>{
-    let names=teachers.map(t=>t.name);
-    if(currentVal && !names.includes(currentVal)) names=[currentVal,...names];
-    return `<option value="">— Free —</option>`+names.map(n=>`<option value="${esc(n)}"${n===currentVal?' selected':''}>${esc(n)}</option>`).join('');
-  };
   const subOptsHTML=(cls,currentVal)=>{
     let opts=getExamRegisterSubjectNames(cls);
     if(!opts.length) opts=SUBJECTS_DEFAULT.slice();
@@ -16238,7 +16504,7 @@ function loadWholeSchoolRoutine(){
               </select>
               <select class="wsrTeacher" data-cls="${esc(cls)}" data-day="${day}" data-period="${pi}" data-field="teacher" onchange="wsrSaveCell(this)"
                 style="width:100%;font-size:9px;padding:3px 3px;border:1.5px solid #d0dbe8;border-radius:5px;font-family:inherit;background:white">
-                ${tchOptsHTML(cell.teacher||'')}
+                ${wsrTeacherOptions(cell.teacher||'',day,pi,cls,routine,teachers)}
               </select>
             </td>`;
           }).join('')).join('')}
@@ -16247,6 +16513,32 @@ function loadWholeSchoolRoutine(){
     </tbody>
   </table>
   </div>`;
+}
+
+// Teachers already teaching ANOTHER class in this day + period (so they are not offered again).
+function wsrBusyTeachers(day,pi,excludeCls,routine){
+  const busy=new Set();
+  getAllClasses().forEach(c=>{
+    if(c===excludeCls) return;
+    const cell=((routine[c]||{})[day]||{})[pi];
+    if(cell&&cell.teacher) busy.add(cell.teacher);
+  });
+  return busy;
+}
+function wsrTeacherOptions(currentVal,day,pi,cls,routine,teachers){
+  const busy=wsrBusyTeachers(day,pi,cls,routine);
+  let names=teachers.map(t=>t.name).filter(n=>!busy.has(n));
+  if(currentVal && !names.includes(currentVal)) names=[currentVal,...names];     // never lose what is already saved
+  return `<option value="">— Free —</option>`+names.map(n=>`<option value="${esc(n)}"${n===currentVal?' selected':''}>${esc(n)}</option>`).join('');
+}
+// After a teacher is placed / removed, refresh the teacher lists of the whole day+period column.
+function wsrRefreshColumn(day,pi){
+  const routine=ls('routine')||{}; const teachers=getActiveStaffAll();
+  document.querySelectorAll(`.wsrTeacher[data-day="${day}"][data-period="${pi}"]`).forEach(sel=>{
+    const cur=sel.value;
+    sel.innerHTML=wsrTeacherOptions(cur,day,pi,sel.dataset.cls,routine,teachers);
+    sel.value=cur;
+  });
 }
 
 // Returns the class name a teacher is already assigned to for this day+period, or null if free.
@@ -16291,6 +16583,7 @@ function wsrSaveCell(el){
     routine[cls][day][pi] = cell;
   }
   ss('routine', routine);
+  if(field==='teacher') wsrRefreshColumn(day,el.dataset.period);        // that teacher disappears from the other classes in this slot
   toast(`✅ Saved — ${cls}, ${day}, Period ${el.dataset.period}`);
 }
 
@@ -16398,7 +16691,7 @@ function printTeacherRoutine(teacherId){
   const teachers=ls('teachers')||[];
   const t=teachers.find(x=>x.id===teacherId);
   if(!t){ toast('Teacher not found','error'); return; }
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Routine - ${esc(t.name)}</title>${teacherRoutinePrintStyles()}</head><body>
     ${teacherRoutinePrintBlockHTML(t.name)}
   </body></html>`);
@@ -16408,7 +16701,7 @@ function printTeacherRoutine(teacherId){
 function printAllTeacherRoutines(){
   const teachers=getTeachingStaff();
   if(!teachers.length){ toast('No teachers to print','error'); return; }
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Teacher Routines — All</title>${teacherRoutinePrintStyles()}</head><body>
     ${teachers.map((t,i)=>`<div style="${i<teachers.length-1?'page-break-after:always':''}">${teacherRoutinePrintBlockHTML(t.name)}</div>`).join('')}
   </body></html>`);
@@ -16529,9 +16822,67 @@ function markTeacherAbsent(){
   if(document.getElementById('liveClassBody')) refreshLiveClassCard();
 }
 
+function printWholeSchoolRoutine(){
+  const routine=ls('routine')||{}; const classes=getAllClasses(); const pt=getPeriodTimings();
+  if(!classes.length){ toast('No classes to print','error'); return; }
+  const DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'], PERIODS=[0,1,2,3,4];
+  const part=(days,label)=>`<div class="pg">
+    <div class="header"><h1>Children's Paradise School</h1><div class="addr">Uttar Radhanagar, Magrahat, South 24 Parganas, West Bengal</div>
+      <h2>WHOLE SCHOOL ROUTINE — FULL WEEK <span>(${label})</span></h2></div>
+    <table><thead>
+      <tr><th rowspan="2" class="cl">Class</th>${days.map(d=>`<th colspan="${PERIODS.length}" class="day">${d}</th>`).join('')}</tr>
+      <tr>${days.map(()=>PERIODS.map(pi=>{ const t=pt[pi]; const tx=t&&t.start?fmtTime(t.start).replace(' ',''):''; return `<th class="pd">P${pi+1}${tx?`<div>${tx}</div>`:''}</th>`; }).join('')).join('')}</tr>
+    </thead><tbody>
+      ${classes.map(cls=>`<tr><td class="cl">${esc(cls)}</td>${days.map(d=>PERIODS.map(pi=>{
+        const c=((routine[cls]||{})[d]||{})[pi]||{};
+        return `<td class="c">${(c.subject||c.teacher)?`<b>${esc(c.subject||'')}</b>${c.teacher?`<div>${esc(c.teacher)}</div>`:''}`:'<span class="e">—</span>'}</td>`;
+      }).join('')).join('')}</tr>`).join('')}
+    </tbody></table>
+    <div class="footer"><div>Printed: ${new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'})}</div><div>Principal Signature: _______________</div></div>
+  </div>`;
+  const w=openPrintFrame(); if(!w){ toast('Popup blocked — allow popups to print','error'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Whole School Routine — Full Week</title><style>
+    *{box-sizing:border-box;margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    body{font-family:Arial,Helvetica,sans-serif;color:#1a2740}
+    .pg{page-break-after:always;padding:0}.pg:last-child{page-break-after:auto}
+    .header{text-align:center;border-bottom:2.5px solid #1a3a6b;padding-bottom:6px;margin-bottom:8px}
+    h1{color:#1a3a6b;font-size:17pt}.addr{font-size:9pt;color:#555;margin-top:1px}
+    h2{font-size:11.5pt;color:#1a3a6b;margin-top:5px;letter-spacing:.4px}h2 span{color:#b8860b}
+    table{width:100%;border-collapse:collapse;table-layout:fixed}
+    thead{display:table-header-group}
+    th{background:#1a3a6b;color:#fff;border:1px solid #fff;padding:3px 2px;font-size:8pt}
+    th.day{font-size:10pt;padding:4px}th.pd div{font-size:6.5pt;font-weight:400;opacity:.85}
+    th.cl,td.cl{width:22mm;text-align:left;padding:3px 5px;font-weight:700;font-size:8.5pt}
+    td.cl{background:#eef2fb;color:#1a3a6b;border:1px solid #c5d0e6}
+    td.c{border:1px solid #c5d0e6;text-align:center;vertical-align:middle;padding:2px 2px;font-size:7.4pt;line-height:1.2;word-wrap:break-word}
+    td.c b{display:block;color:#0d1f3c}td.c div{font-size:6.4pt;color:#555;margin-top:.5px}.e{color:#bbb}
+    tbody tr{page-break-inside:avoid}tbody tr:nth-child(even) td.c{background:#fafbff}
+    .footer{margin-top:8px;display:flex;justify-content:space-between;font-size:8.5pt;color:#444}
+    @page{size:A4 landscape;margin:8mm}
+  </style></head><body>${part(DAYS.slice(0,3),'Monday – Wednesday')}${part(DAYS.slice(3),'Thursday – Saturday')}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(()=>{w.print();},400);
+}
+function printDailyRoutineView(){
+  const day=document.getElementById('dailyViewDay')?.value||'';
+  const body=document.getElementById('dailyRoutineBody'); if(!body||!body.innerHTML.trim()){ toast('Nothing to print','error'); return; }
+  const w=openPrintFrame(); if(!w){ toast('Popup blocked — allow popups to print','error'); return; }
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Daily Routine — ${esc(day)}</title><style>
+    *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    body{font-family:Arial,sans-serif;padding:14px;color:#1a2740}
+    .header{text-align:center;border-bottom:3px solid #1a3a6b;padding-bottom:10px;margin-bottom:12px}
+    h1{color:#1a3a6b;font-size:20px}h2{font-size:14px;color:#b8860b;margin-top:4px}
+    table{width:100%;border-collapse:collapse;font-size:10px}th{background:#1a3a6b;color:#fff;padding:6px}td{padding:5px;border:1px solid #d0dbe8;text-align:center}
+    select{display:none}@page{size:A4 landscape;margin:10mm}
+  </style></head><body><div class="header"><h1>Children's Paradise School</h1><h2>DAILY ROUTINE — ${esc(day)} (All Classes)</h2></div>${body.innerHTML}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(()=>{w.print();},400);
+}
 function printRoutine(){
+  const open=id=>{ const e=document.getElementById(id); return !!e && e.style.display!=='none'; };
+  if(open('routineSchoolView')) return printWholeSchoolRoutine();
+  if(open('routineDailyView'))  return printDailyRoutineView();
+  if(open('routineTeacherView')){ const b=document.querySelector('#trBody button[onclick^="printTeacherRoutine"]'); if(b) b.click(); else toast('Choose a teacher first','warning'); return; }
   const cls = document.getElementById('routineClass')?.value||'';
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   const table=document.getElementById('routineTable');
   w.document.write(`<!DOCTYPE html><html><head><title>Routine - ${cls}</title>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
@@ -17508,7 +17859,7 @@ const PRINT_CSS = `
 `;
 
 function printWindow(title, bodyHTML){
-  const w = window.open('', '_blank');
+  const w = openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>${title}</title><style>${PRINT_CSS}</style></head><body>${bodyHTML}</body></html>`);
   w.document.close();
   w.focus();
@@ -17593,7 +17944,7 @@ function printStudentProfile(studentId){
   const mPaid=Object.values(sf.monthly||{}).filter(x=>x.paid).length;
   const examPaid=['Term 1','Term 2','Term 3'].filter(t=>(sf.exam||{})[t]?.paid).length;
 
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Student Profile — ${esc(s.name)}</title>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800;900&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
   <style>
@@ -18110,7 +18461,7 @@ function printReceiptV5(receiptId){
     ${wi.used>0?`<div class="row"><span>Wallet Used</span><span>− ₹${wi.used}</span></div>`:''}
     ${wi.credited>0?`<div class="row"><span>Wallet Credited</span><span>+ ₹${wi.credited}</span></div>`:''}
     <div class="row bold"><span>Wallet Balance (New)</span><span>₹${wi.balanceAfter}</span></div>` : '';
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Fee Receipt — ${s.name||''}</title>
   <style>
     @page{size:80mm auto;margin:0}
@@ -18399,6 +18750,9 @@ function getActiveFollowUp(studentId){
   return list.length?list[list.length-1]:null;
 }
 function findClassTeachers(className){
+  const id=(ls('classTeachers')||{})[className];
+  const set=id?getActiveStaffAll().find(t=>t.id===id):null;
+  if(set) return [set];                                  // the class teacher chosen in Settings
   return getActiveStaffAll().filter(t=>(t.classes||[]).includes(className));
 }
 
@@ -19695,7 +20049,7 @@ function previewTCModal(tcId){
 function printTC(tcId){
   const tc=getTCById(tcId);
   if(!tc){ toast('TC record not found','error'); return; }
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>TC ${esc(tc.tcNo||'')} - ${esc(tc.studentName)}</title>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
   <style>
@@ -19729,7 +20083,7 @@ function sendTCWhatsAppFinal(phone){
 
 function printTCRegister(){
   const tcs=getTCs().filter(t=>t.status==='ISSUED').sort((a,b)=>(a.tcNo||'').localeCompare(b.tcNo||''));
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>TC Register</title>
   <style>
     body{font-family:'Nunito',sans-serif;padding:20px;color:#1a2740}
@@ -20770,7 +21124,7 @@ function printAllTransactions(){
   setTimeout(()=>{
     const table = document.getElementById('txDataTable');
     if(!table){toast('No data to print','error');return;}
-    const w = window.open('','_blank');
+    const w = openPrintFrame();
     w.document.write(`<!DOCTYPE html><html><head><title>All Transactions</title>
     <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800;900&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">
     <style>
@@ -21361,7 +21715,7 @@ function previewBlankReportCard(studentId){
 }
 function printBlankReportCardFor(studentId){
   const html=buildBlankReportCardDocHTML(studentId);
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(html);
   w.document.close(); w.focus(); setTimeout(()=>{w.print();w.close();},500);
 }
@@ -21384,7 +21738,7 @@ function downloadBlankReportCardJPG(studentId){
 function printReportCardFor(studentId){
   const html = buildReportCardDocHTML(studentId);
   if(!html) return;
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(html);
   w.document.close(); w.focus(); setTimeout(()=>{w.print();w.close();},500);
 }
@@ -22158,7 +22512,7 @@ function printPerformanceAnalysis(studentId){
 
   const aiSugs=buildAISuggestions(studentId,sm,maSummary);
 
-  const w=window.open('','_blank');
+  const w=openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Performance Analysis — ${esc(s.name)}</title>
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;800;900&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
   <style>
@@ -22552,7 +22906,7 @@ function printTop10(){
   if(!d){toast('Generate Top 10 first','error');return;}
   const {top, termLabel, clsLabel, session} = d;
   const medalEmoji=['🥇','🥈','🥉'];
-  const w = window.open('','_blank');
+  const w = openPrintFrame();
   w.document.write(`<!DOCTYPE html><html><head><title>Top 10 Result — ${clsLabel}</title>
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Nunito:wght@400;700;800;900&display=swap" rel="stylesheet">
   <style>
@@ -22648,7 +23002,7 @@ function printTop10Certificate(){
   const {top, termLabel, clsLabel, session} = d;
   const medalEmoji=['🥇','🥈','🥉'];
   const top3 = top.slice(0,3);
-  const w = window.open('','_blank');
+  const w = openPrintFrame();
   const certsHTML = top3.map((r,i)=>{
     const g=r.pct>=90?'A+':r.pct>=80?'A':r.pct>=70?'B+':r.pct>=60?'B':r.pct>=50?'C':'D';
     const borderColors=['#FFD700','#C0C0C0','#CD7F32'];
@@ -22950,15 +23304,15 @@ window.addEventListener('resize', updateMenuToggle);
 })();
 
 function getAllClasses(){
-  // Always use CLASSES as the base list (order matters)
-  // Merge in any extra classes from classSubjects or students
-  const cs=ls('classSubjects')||{};
-  const students=ls('students')||[];
+  // Once the school has customised its classes (Settings -> Manage Classes) that list is the only list.
+  const saved=ls('customClasses');
+  if(Array.isArray(saved)) return saved.slice();
+  // never customised: built-in list + any extra class names already used by students / subjects
+  const cs=lsRO('classSubjects')||{};
+  const students=lsRO('students')||[];
   const fromStudents=[...new Set(students.map(s=>s.class).filter(Boolean))];
-  const fromSubjects=Object.keys(cs);
-  // Build ordered list: CLASSES first (preserving order), then any extras
   const base=[...CLASSES];
-  [...fromSubjects,...fromStudents].forEach(c=>{ if(c&&!base.includes(c)) base.push(c); });
+  [...Object.keys(cs),...fromStudents].forEach(c=>{ if(c&&!base.includes(c)) base.push(c); });
   return base;
 }
 function emptyState(icon,msg,sub){
