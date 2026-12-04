@@ -1407,7 +1407,51 @@ const DAYS = ["Monday","Tuesday","Wednesday","Thursday","Friday"];
 const SUBJECTS_DEFAULT = ["Bengali","English","Mathematics","Science","Social Science","Computer","Drawing","Physical Education"];
 const CLASSES = ["Lower Nursery A","Lower Nursery B","Upper Nursery A","Upper Nursery B","Preparatory","Class 1 A","Class 1 B","Class 2","Class 3","Class 4","Class 5","Class 6","Class 7","Class 8"];
 
-function ls(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
+// ── SESSION-SCOPED SETUP ─────────────────────────────────────────────────────────────────────
+// Classes, subjects, class teachers, age criteria and class fees belong to ONE session (2026, 2027 …).
+// They live in  sessionConfig = { "2026": {customClasses,classSubjects,ageRanges,classTeachers,sessionClassFees}, … }.
+// ls()/ss() on those five keys read/write the WORKING session (the active session, or the one chosen in
+// Academic Settings), so all existing code becomes session-aware. A session that has no setup of its own
+// follows the nearest earlier session (or the original school-wide setup) until something is changed in it.
+const CFG_KEYS={customClasses:1,classSubjects:1,ageRanges:1,classTeachers:1,sessionClassFees:1};
+function lsPlain(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}}
+function ls(k){ if(CFG_KEYS[k]===1) return cfgGet(k); try{return JSON.parse(localStorage.getItem(k))}catch{return null} }
+function cfgSession(){ return String(window._cfgSession||getActiveSession()); }
+function cfgInherited(all,key,session){
+  if(all[session] && (key in all[session])) return {found:true,val:all[session][key]};
+  const ys=Object.keys(all).filter(y=>parseInt(y)<parseInt(session) && all[y] && (key in all[y])).sort((a,b)=>parseInt(a)-parseInt(b));
+  if(ys.length) return {found:true,val:all[ys[ys.length-1]][key]};
+  return {found:false};
+}
+function cfgResolveRO(key,session){                       // read-only (do NOT modify the result)
+  const all=lsRO('sessionConfig')||{};
+  const r=cfgInherited(all,key,String(session));
+  return r.found ? r.val : lsPlain(key);
+}
+function cfgGet(k){ const v=cfgResolveRO(k,cfgSession()); return (v===null||v===undefined)?v:JSON.parse(JSON.stringify(v)); }
+function cfgSave(all){
+  localStorage.setItem('sessionConfig',JSON.stringify(all));
+  if(typeof cloudPushKey==='function' && typeof CLOUD_SYNC_KEYS!=='undefined' && CLOUD_SYNC_KEYS.includes('sessionConfig')) cloudPushKey('sessionConfig');
+}
+function cfgHas(session){ return !!(lsPlain('sessionConfig')||{})[String(session)]; }
+function cfgSnapshot(session,allOpt){                      // everything this session currently uses
+  const all=allOpt||lsPlain('sessionConfig')||{}; const snap={};
+  Object.keys(CFG_KEYS).forEach(k=>{ const r=cfgInherited(all,k,String(session)); const v=r.found?r.val:lsPlain(k); if(v!==null&&v!==undefined) snap[k]=JSON.parse(JSON.stringify(v)); });
+  return snap;
+}
+function cfgSet(k,v){
+  const sess=cfgSession();
+  const all=lsPlain('sessionConfig')||{};
+  if(!all[sess]) all[sess]=cfgSnapshot(sess,all);          // first change in a session: it gets its OWN copy of the whole setup (earlier sessions are never touched)
+  all[sess][k]=v;
+  cfgSave(all);
+}
+let _ssMapRaw=null,_ssMap=null;
+function studentSessionOf(id){
+  const raw=localStorage.getItem('students');
+  if(raw!==_ssMapRaw){ _ssMapRaw=raw; _ssMap={}; try{ (JSON.parse(raw)||[]).forEach(s=>{ _ssMap[s.id]=String(s.session); }); }catch(e){} }
+  return _ssMap[id]||String(getActiveSession());
+}
 // ── PRINTING WITHOUT POP-UP WINDOWS ──────────────────────────────────────────
 // Printing used to open a separate browser window, call print() and close it. Afterwards the browser can leave the
 // main page "half focused" so dropdowns (select boxes) stop opening. Now the page to print is written into a hidden
@@ -1463,6 +1507,7 @@ function lsRO(k){
   _roCache[k]={raw,val:v}; return v;
 }
 function ss(k,v){
+  if(CFG_KEYS[k]===1){ cfgSet(k,v); return; }
   localStorage.setItem(k,JSON.stringify(v));
   if(typeof cloudPushKey==='function' && typeof CLOUD_SYNC_KEYS!=='undefined' && CLOUD_SYNC_KEYS.includes(k)) cloudPushKey(k);
 }
@@ -1763,7 +1808,16 @@ function feeStartMonth(s){
   return d.getFullYear()===parseInt(s.session) ? d.getMonth() : 0;
 }
 function feeActiveMonths(s,cm){ return Math.max(0,cm+1-feeStartMonth(s)); }
+function formClassRefresh(p){
+  const sess=document.getElementById(p+'Session')?.value, sel=document.getElementById(p+'Class'); if(!sel||!sess) return;
+  const cur=sel.value; const list=getAllClasses(sess);
+  if(cur && !list.includes(cur)) list.unshift(cur);                 // never silently change a student's saved class
+  if(list.join('|')===[...sel.options].map(o=>o.value||o.textContent).join('|')) return;
+  sel.innerHTML=list.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  sel.value=cur&&list.includes(cur)?cur:list[0];
+}
 function feeStartHintUpdate(p){
+  formClassRefresh(p);
   const d=document.getElementById(p+'AdmDate')?.value, sess=document.getElementById(p+'Session')?.value;
   const el=document.getElementById(p+'AdmHint'); if(!el) return;
   const m=feeStartMonth({admissionDate:d,session:sess});
@@ -1784,6 +1838,7 @@ function genStudentID(){
   return `CPS${session}-${num}`;
 }
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function escAttr(s){return esc(s).replace(/"/g,'&quot;')}
 
 // ===========================
 //  GOVERNMENT STUDENT RECORDS (UDISE / Banglar Shiksha)
@@ -1809,7 +1864,23 @@ function govBucket(rec){
 
 // ── Age & Government Class Verification (kept separate — a distinct DOB-vs-class check, not part of the DCF record) ──
 const GOV_AGE_DIFF_REASONS=['Age-appropriate class difference','Student progressed earlier','Previous school/class record','Government portal existing record','Previous admission history','Special circumstance','Other'];
+// DEFAULT age rules — the same for EVERY year. Age is always counted as on 1 January of the session year
+// (e.g. session 2027 -> "Required age as on 01.01.2027").   minAge ≤ age < maxAge
 function defaultGovAgeRules(){
+  return [
+    {govClass:'Pre-Primary', minAge:5,  maxAge:6,  schoolClasses:['Lower Nursery A','Lower Nursery B','Upper Nursery A','Upper Nursery B','Preparatory']},
+    {govClass:'Class 1',     minAge:6,  maxAge:7,  schoolClasses:['Class 1 A','Class 1 B']},
+    {govClass:'Class 2',     minAge:7,  maxAge:8,  schoolClasses:['Class 2']},
+    {govClass:'Class 3',     minAge:8,  maxAge:9,  schoolClasses:['Class 3']},
+    {govClass:'Class 4',     minAge:9,  maxAge:10, schoolClasses:['Class 4']},
+    {govClass:'Class 5',     minAge:10, maxAge:11, schoolClasses:['Class 5']},
+    {govClass:'Class 6',     minAge:11, maxAge:12, schoolClasses:['Class 6']},
+    {govClass:'Class 7',     minAge:12, maxAge:13, schoolClasses:['Class 7']},
+    {govClass:'Class 8',     minAge:13, maxAge:14, schoolClasses:['Class 8']}
+  ];
+}
+// the earlier built-in default (Pre-Primary … Class 4 only) — if that is what is saved, it is simply upgraded to the new default
+function oldGovAgeRulesV1(){
   return [
     {govClass:'Pre-Primary', minAge:5, maxAge:6, schoolClasses:['Lower Nursery A','Lower Nursery B','Upper Nursery A','Upper Nursery B','Preparatory']},
     {govClass:'Class 1', minAge:6, maxAge:7, schoolClasses:['Class 1 A','Class 1 B']},
@@ -1818,7 +1889,21 @@ function defaultGovAgeRules(){
     {govClass:'Class 4', minAge:9, maxAge:10, schoolClasses:['Class 4']}
   ];
 }
-function getGovAgeRules(){ return ls('govAgeRules')||defaultGovAgeRules(); }
+function getGovAgeRules(){
+  const saved=ls('govAgeRules');
+  if(!saved||!saved.length) return defaultGovAgeRules();
+  if(JSON.stringify(saved)===JSON.stringify(oldGovAgeRulesV1())) return defaultGovAgeRules();   // never customised
+  return saved;
+}
+// Age criteria of a school class = the government age rule that lists that class (Age Rule Settings)
+function getClassAgeRule(cls){
+  const r=getGovAgeRules().find(x=>(x.schoolClasses||[]).includes(cls));
+  return r?{govClass:r.govClass,minAge:r.minAge,maxAge:r.maxAge,text:govAgeRangeText(r.minAge,r.maxAge)}:null;
+}
+function govAgeRangeText(minAge,maxAge){
+  const a=parseInt(minAge), b=parseInt(maxAge);
+  return (isNaN(a)||isNaN(b)) ? '—' : `${a} year${a===1?'':'s'} to below ${b} year${b===1?'':'s'}`;
+}
 function saveGovAgeRules(rules){ ss('govAgeRules',rules); }
 function ageAsOfJan1(dob,year){
   if(!dob) return null;
@@ -1846,7 +1931,7 @@ function getGovAgeRuleTextForClass(cls, sessionYear){
   return {
     rule: r,
     birthYear,
-    text: `${r.govClass} (${esc(cls)}): students born in ${birthYear} are eligible — age ${r.minAge}\u2013${r.maxAge-1} as of 1 Jan ${sessionYear}.`
+    text: `${r.govClass} (${esc(cls)}): students born in ${birthYear} are eligible — ${r.maxAge-1>r.minAge?('age '+r.minAge+'\u2013'+(r.maxAge-1)):('age '+r.minAge)} as of 1 Jan ${sessionYear}.`
   };
 }
 // Returns {age, ageAppropriateClass, schoolMappedClass, mismatch, applicable}
@@ -1978,7 +2063,7 @@ function initData(){
   if(!ls('sales'))ss('sales',[]);
   if(!ls('expenses'))ss('expenses',[]);
   if(!ls('routine'))ss('routine',{});
-  if(!ls('classSubjects'))ss('classSubjects',{});
+  if(localStorage.getItem('classSubjects')===null) localStorage.setItem('classSubjects','{}');
   if(!ls('ageRanges'))ss('ageRanges',{});
   if(!ls('feeStructure'))ss('feeStructure',{admissionFee:500,monthlyFee:{},examFee:{term1:200,term2:200,term3:200}});
   if(!ls('activeSession'))ss('activeSession','2026');
@@ -2273,6 +2358,7 @@ function buildNav(){
 }
 
 function showPage(pageId){
+  if(pageId!=='academicSettings') window._cfgSession=null;      // Academic Settings may work on another session; everything else uses the active one
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('active',n.dataset.page===pageId));
   const titles={seatNumber:'Seat Numbers',dashboard:'Dashboard',schoolToday:'School Today',substituteHistory:'Substitute History',students:'Student Management',needAttention:'Students Need Attention',continuation:'Student Continuation',teachers:'Staff Management',feeCollection:'Fee Collection',feeSettings:'Fee Settings',dueReport:'Due Report',dueNotice:'Due Notice Cards',feeRegister:'Fee Register',cashBook:'Society Cash Book',attendance:'Daily Attendance',examRegister:'Student Exam Register',marks:'Marks & Results',reportCard:'Report Card',routine:'Class Routine',notices:'Notice Board',calendar:'School Calendar',stock:'Stock & Shop',finance:'Financial Analysis',promotion:'Session Promotion',idCard:'ID Card Generator',dataManagement:'Data Management',settings:'Settings',academicSettings:'Class Manager & Academic Settings',sessionSettings:'Session Settings',syllabus:'Syllabus Manager',admitCard:'Admit Cards',performance:'Performance Analysis',monthlyAttendance:'Monthly Attendance Entry',allTransactions:'All Transactions',top10:'🏆 Top 10 Result Board',examMgmt:'📋 Exam Management',hallTicket:'🎫 Hall Ticket Generator',lessonPlan:'📖 Lesson Planning',logbook:'📓 Teaching Logbook',ptmBooking:'🤝 PTM Booking',conduct:'🛡️ Conduct & Discipline',coCurricular:'🏅 Co-Curricular Activities',substitute:'🔄 Substitute Teachers',helpdesk:'🎧 Helpdesk',complaints:'💬 Complaints',documents:'📁 Documents',assets:'💻 Asset Register',govDashboard:'🏛 Government ID Dashboard',govClassRecords:'🏛 Class-wise Government Records',govFollowUp:'⚠️ Pending Government ID Follow-up',govAgeVerification:'🎂 Age & Government Class Verification',studentSearch:'⚡ Fast Search'};
   document.getElementById('topbarTitle').textContent=(pageId==='teacherWorkload'?'👨‍🏫 Teacher Dashboard':pageId==='dismissal'||pageId==='myDismissal'?'🎒 Student Dismissal':(titles[pageId]||pageId));
@@ -4347,53 +4433,86 @@ function exportGovAgeVerificationCSV(){
   toast('Age verification report downloaded');
 }
 
+function garChipStyle(on){
+  return 'cursor:pointer;user-select:none;border-radius:16px;padding:4px 11px;font-size:11.5px;font-weight:800;border:1.5px solid '+(on?'#1a3a6b;background:#1a3a6b;color:#fff':'#d5deef;background:#f4f7fc;color:#64748b');
+}
+function govAgeRuleRowHTML(r,i){
+  r=r||{govClass:'',minAge:'',maxAge:'',schoolClasses:[]};
+  const sel=r.schoolClasses||[];
+  const all=[...new Set([...getAllClasses(),...sel])];
+  const inp='padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12.5px;width:100%;font-family:inherit';
+  return `<div class="gar-row" data-rule-row="${i}" data-classes="${escAttr(JSON.stringify(sel))}" style="border:1.5px solid #dbe5f5;border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff">
+    <div style="display:grid;grid-template-columns:1.3fr .55fr .55fr 1.5fr auto;gap:8px;align-items:center">
+      <input class="gar-name" value="${escAttr(r.govClass)}" placeholder="e.g. Class 5" style="${inp};font-weight:900;color:#1a3a6b">
+      <input class="gar-min" type="number" min="0" value="${r.minAge}" placeholder="from" style="${inp}" oninput="govAgeRulePreview(this)">
+      <input class="gar-max" type="number" min="0" value="${r.maxAge}" placeholder="below" style="${inp}" oninput="govAgeRulePreview(this)">
+      <div class="gar-text" style="font-size:12.5px;font-weight:800;color:#0d9488">${govAgeRangeText(r.minAge,r.maxAge)}</div>
+      <button class="btn btn-xs btn-outline" onclick="this.closest('[data-rule-row]').remove()" title="Remove this rule"><i class="fas fa-trash"></i></button>
+    </div>
+    <div style="font-size:11px;font-weight:800;color:#64748b;margin:8px 0 4px">School classes that follow this age <span style="font-weight:600;color:#94a3b8">(tap to select)</span></div>
+    <div class="gar-chips" style="display:flex;flex-wrap:wrap;gap:5px">${all.map(c=>`<span class="gar-chip" data-cls="${escAttr(c)}" onclick="garToggleClass(this)" style="${garChipStyle(sel.includes(c))}">${esc(c)}</span>`).join('')}</div>
+  </div>`;
+}
+function garToggleClass(chip){
+  const row=chip.closest('[data-rule-row]'); const cls=chip.dataset.cls;
+  let list=JSON.parse(row.dataset.classes||'[]');
+  const on=!list.includes(cls);
+  list=on?[...list,cls]:list.filter(c=>c!==cls);
+  row.dataset.classes=JSON.stringify(list); chip.setAttribute('style',garChipStyle(on));
+  if(on){                                    // a class follows ONE age rule: take it away from the other rules
+    document.querySelectorAll('#govAgeRuleRows [data-rule-row]').forEach(other=>{
+      if(other===row) return;
+      const ol=JSON.parse(other.dataset.classes||'[]'); if(!ol.includes(cls)) return;
+      other.dataset.classes=JSON.stringify(ol.filter(c=>c!==cls));
+      other.querySelectorAll('.gar-chip').forEach(ch=>{ if(ch.dataset.cls===cls) ch.setAttribute('style',garChipStyle(false)); });
+    });
+  }
+}
+function govAgeRulePreview(el){ const row=el.closest('[data-rule-row]'); row.querySelector('.gar-text').textContent=govAgeRangeText(row.querySelector('.gar-min').value,row.querySelector('.gar-max').value); }
 function openGovAgeRuleSettings(){
   const rules=getGovAgeRules();
-  openModal('Government Age Rule Settings',`
-    <div style="font-size:11.5px;color:#6b7a99;margin-bottom:12px">Age is calculated as on 1 January of the academic year. Update this table if the government issues a new age-class order. Changing these numbers never moves any student — it only affects future verification calculations.</div>
-    <div id="govAgeRuleRows">
-      ${rules.map((r,i)=>`
-      <div style="display:grid;grid-template-columns:1.3fr 0.7fr 0.7fr 1.6fr auto;gap:6px;margin-bottom:8px;align-items:center" data-rule-row="${i}">
-        <input value="${esc(r.govClass)}" placeholder="Govt. Class" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-        <input type="number" value="${r.minAge}" placeholder="Min age" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-        <input type="number" value="${r.maxAge}" placeholder="Max age" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-        <input value="${esc((r.schoolClasses||[]).join(', '))}" placeholder="School classes (comma-separated)" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-        <button class="btn btn-xs btn-outline" onclick="this.closest('[data-rule-row]').remove()"><i class="fas fa-trash"></i></button>
-      </div>`).join('')}
-    </div>
-    <button class="btn btn-outline btn-sm" onclick="addGovAgeRuleRow()"><i class="fas fa-plus"></i> Add Row</button>
+  const yr=parseInt(getActiveSession())||new Date().getFullYear();
+  openModal('Age Rule Settings',`
+    <div style="background:#eff6ff;border:1.5px solid #bfdbfe;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:12.5px;color:#1e3a5f;line-height:1.6">
+      Required age is counted <b>as on 1 January of the session year</b> (session ${yr}: <b>01.01.${yr}</b>). These rules are the <b>default for every year</b>.<br>
+      Select the school classes for each age. <b>The same age is shown on every class in Class Manager &amp; Academic Settings</b> — it updates there when you save.</div>
+    <div id="govAgeRuleRows">${rules.map((r,i)=>govAgeRuleRowHTML(r,i)).join('')}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+      <button class="btn btn-outline btn-sm" onclick="addGovAgeRuleRow()"><i class="fas fa-plus"></i> Add Row</button>
+      <button class="btn btn-outline btn-sm" onclick="resetGovAgeRules()"><i class="fas fa-undo"></i> Reset to default rules</button></div>
     <div style="margin-top:14px"><button class="btn btn-primary" onclick="saveGovAgeRuleSettings()"><i class="fas fa-save"></i> Save Rules</button></div>
   `,[],'lg');
 }
 function addGovAgeRuleRow(){
-  const container=document.getElementById('govAgeRuleRows');
-  const div=document.createElement('div');
-  div.setAttribute('data-rule-row','new');
-  div.style.cssText='display:grid;grid-template-columns:1.3fr 0.7fr 0.7fr 1.6fr auto;gap:6px;margin-bottom:8px;align-items:center';
-  div.innerHTML=`
-    <input placeholder="Govt. Class" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-    <input type="number" placeholder="Min age" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-    <input type="number" placeholder="Max age" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-    <input placeholder="School classes (comma-separated)" style="padding:8px;border-radius:6px;border:1.5px solid var(--border);font-size:12px">
-    <button class="btn btn-xs btn-outline" onclick="this.closest('[data-rule-row]').remove()"><i class="fas fa-trash"></i></button>`;
-  container.appendChild(div);
+  document.getElementById('govAgeRuleRows').insertAdjacentHTML('beforeend',govAgeRuleRowHTML(null,'new'));
+}
+function govAgeAfterSave(){
+  closeModal();
+  if(document.getElementById('classMgrCard')) classMgrRefresh(); else showPage('govAgeVerification');
+}
+function resetGovAgeRules(){
+  if(!confirm('Reset the age rules to the default table (Pre-Primary to Class 8)?')) return;
+  saveGovAgeRules(defaultGovAgeRules());
+  toast('Default age rules restored ✅'); govAgeAfterSave();
 }
 function saveGovAgeRuleSettings(){
-  const rows=document.querySelectorAll('#govAgeRuleRows [data-rule-row]');
   const rules=[];
-  rows.forEach(row=>{
-    const inputs=row.querySelectorAll('input');
-    const govClass=inputs[0].value.trim();
-    const minAge=parseInt(inputs[1].value);
-    const maxAge=parseInt(inputs[2].value);
-    const schoolClasses=inputs[3].value.split(',').map(c=>c.trim()).filter(Boolean);
-    if(govClass&&!isNaN(minAge)&&!isNaN(maxAge)) rules.push({govClass,minAge,maxAge,schoolClasses});
+  document.querySelectorAll('#govAgeRuleRows [data-rule-row]').forEach(row=>{
+    const govClass=row.querySelector('.gar-name').value.trim();
+    const minAge=parseInt(row.querySelector('.gar-min').value);
+    const maxAge=parseInt(row.querySelector('.gar-max').value);
+    const schoolClasses=JSON.parse(row.dataset.classes||'[]');
+    if(govClass&&!isNaN(minAge)&&!isNaN(maxAge)){
+      if(maxAge<=minAge){ rules.push(null); return; }
+      rules.push({govClass,minAge,maxAge,schoolClasses});
+    }
   });
+  if(rules.includes(null)){ toast('In every rule "below" must be bigger than "from"','error'); return; }
   if(!rules.length){ toast('Add at least one valid rule row','error'); return; }
   saveGovAgeRules(rules);
-  toast('Age rules saved ✅');
-  closeModal();
-  showPage('govAgeVerification');
+  const n=new Set(rules.flatMap(r=>r.schoolClasses)).size;
+  toast('Age rules saved ✅ — '+n+' class'+(n!==1?'es':'')+' updated in Class Manager');
+  govAgeAfterSave();
 }
 
 function openGovEditor(studentId){
@@ -7134,7 +7253,13 @@ function renderFeeRegister(){
   `;
 }
 
+function frRefreshClasses(){
+  const sess=document.getElementById('frSession')?.value, sel=document.getElementById('frClass'); if(!sel||!sess) return;
+  const list=getAllClasses(sess); if(list.join('|')===[...sel.options].map(o=>o.value).join('|')) return;
+  const cur=sel.value; sel.innerHTML=list.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join(''); if(list.includes(cur)) sel.value=cur;
+}
 function loadFeeRegister(){
+  frRefreshClasses();
   try{feesBooksMigrate();}catch(e){}
   const session = document.getElementById('frSession')?.value || getActiveSession();
   const cls     = document.getElementById('frClass')?.value || getAllClasses()[0];
@@ -9175,7 +9300,7 @@ function renderPromotion(){
         </div>
         <div class="form-group" style="margin:0"><label>To Class</label>
           <select id="promTo" class="form-control" onchange="promoToChanged()">
-            ${getAllClasses().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+            ${getAllClasses(nextSession).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
           </select>
         </div>
         <div class="form-group" style="margin:0"><label>Target Session</label>
@@ -9523,15 +9648,19 @@ function promoInr(n){ return '₹'+(Math.round((parseFloat(n)||0)*100)/100).toLo
 // ── class helpers ──────────────────────────────────────────────────────────
 function promoGroupOf(c){ const m=String(c).match(/^(.*\S)\s+([A-Z])$/); return m?m[1]:c; }
 function promoSecOf(c){ const m=String(c).match(/^(.*\S)\s+([A-Z])$/); return m?m[2]:''; }
-function promoGroups(){ const g=[]; getAllClasses().forEach(c=>{ const x=promoGroupOf(c); if(!g.includes(x)) g.push(x); }); return g; }
-function promoNextClass(cls){
-  const g=promoGroups(), gi=g.indexOf(promoGroupOf(cls));
+// the session students are being promoted INTO (its own class list is used)
+function promoTargetSession(){ return document.getElementById('promToSession')?.value || (typeof PROMO!=='undefined'&&PROMO.toSession) || String(parseInt(getActiveSession())+1); }
+function promoGroups(session){ const g=[]; getAllClasses(session||promoTargetSession()).forEach(c=>{ const x=promoGroupOf(c); if(!g.includes(x)) g.push(x); }); return g; }
+function promoNextClass(cls,session){
+  const sess=session||promoTargetSession();
+  const g=promoGroups(sess), gi=g.indexOf(promoGroupOf(cls));
   if(gi<0||gi>=g.length-1) return '';
-  const cands=getAllClasses().filter(c=>promoGroupOf(c)===g[gi+1]);
+  const cands=getAllClasses(sess).filter(c=>promoGroupOf(c)===g[gi+1]);
   return cands.find(c=>promoSecOf(c)===promoSecOf(cls))||cands[0]||'';
 }
 function promoSpecialLabel(from,to){
-  const g=promoGroups(); const d=g.indexOf(promoGroupOf(to))-g.indexOf(promoGroupOf(from));
+  const g=promoGroups(); if(g.indexOf(promoGroupOf(from))<0||g.indexOf(promoGroupOf(to))<0) return '';
+  const d=g.indexOf(promoGroupOf(to))-g.indexOf(promoGroupOf(from));
   if(d===1) return '';
   if(d===0) return to===from ? '🔁 Same class (repeat)' : '↔ Same class, other section';
   if(d>1) return `⏩ Skips ${d-1} class${d>2?'es':''}`;
@@ -9566,7 +9695,7 @@ function setClassAdmissionFee(cls,v,session){
   if(session){
     const e=promoSetupEntryGet(cls,session)||{books:getPromoBooks(cls,session).map(b=>({...b}))};
     e.admission=v; promoSetupEntrySet(cls,session,e);
-    if(String(session)!==String(getActiveSession())) return;   // keep Fee Settings in step for the running year
+    return;                                                    // per-session value: never touches other sessions
   }
   const fs=ls('feeStructure')||{}; if(!fs.classFees) fs.classFees={}; if(!fs.classFees[cls]) fs.classFees[cls]={};
   fs.classFees[cls].admissionFee=v; ss('feeStructure',fs);
@@ -9644,7 +9773,9 @@ function buildPromoSetupPanel(){
   return `<div id="promoSetupBody">${promoSetupInner()}</div>`;
 }
 function promoSetupInner(){
-  const classes=getAllClasses(), cls=window._promoSetupClass, yr=promoSetupYear();
+  const yr=promoSetupYear(); const classes=getAllClasses(yr);
+  if(!classes.includes(window._promoSetupClass)) window._promoSetupClass=classes[0];
+  const cls=window._promoSetupClass;
   const books=getPromoBooks(cls,yr), adm=getClassAdmissionFee(cls,yr);
   const custom=!!promoSetupEntryGet(cls,yr);
   const bTotal=books.reduce((a,b)=>a+(parseFloat(b.price)||0),0);
@@ -9758,7 +9889,7 @@ function promoSetupCopyYear(){
   const yr=promoSetupYear(), src=document.getElementById('psCopyYear')?.value;
   if(!src||src===yr) return;
   if(!confirm(`Copy admission fees and books of ALL classes from ${src} to ${yr}? This replaces what is saved for ${yr}.`)) return;
-  getAllClasses().forEach(c=>{
+  getAllClasses(yr).forEach(c=>{
     promoSetupEntrySet(c,yr,{admission:getClassAdmissionFee(c,src),books:getPromoBooks(c,src).map(b=>({...b}))});
   });
   toast(`All classes copied from ${src} to ${yr}`); promoSetupRefresh();
@@ -9807,7 +9938,14 @@ function promoMatchesAll(){
 }
 function promoVisible(){ return promoMatchesAll().slice(0,PROMO_MAX_ROWS); }
 
+function promoRefreshToClasses(){
+  const t=document.getElementById('promTo'), ts=document.getElementById('promToSession')?.value; if(!t||!ts) return;
+  const list=getAllClasses(ts), cur=t.value;
+  t.innerHTML=list.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  if(list.includes(cur)) t.value=cur;
+}
 function loadPromotionStudents(){
+  promoRefreshToClasses();
   const fromClass=document.getElementById('promFrom')?.value||'';
   const toSession=document.getElementById('promToSession')?.value;
   const session=document.getElementById('promFromSession')?.value||getActiveSession();
@@ -9819,7 +9957,7 @@ function loadPromotionStudents(){
     .sort((a,b)=>(order.indexOf(a.class)-order.indexOf(b.class))||(a.roll-b.roll));
   PROMO={fromClass,toSession,session:String(session),list,rows:{},q:document.getElementById('promSearch')?.value||''};
   list.forEach(s=>{
-    PROMO.rows[s.id]={to:(s.class===fromClass&&toSel?.value)?toSel.value:(promoNextClass(s.class)||s.class),ov:false,roll:'',chk:false,init:false};
+    PROMO.rows[s.id]={to:(s.class===fromClass&&toSel?.value)?toSel.value:(promoNextClass(s.class)||((getAllClasses(toSession).includes(s.class))?s.class:(getAllClasses(toSession)[0]||s.class))),ov:false,roll:'',chk:false,init:false};
   });
   renderPromoList();
 }
@@ -9834,7 +9972,7 @@ function renderPromoList(){
     promoCheckDups();
     return;
   }
-  const classes=getAllClasses();
+  const classes=getAllClasses(toSession);
   const infos={};
   list.forEach(s=>{ const r=PROMO.rows[s.id]; infos[s.id]=promoRowInfo(s); if(!r.init){ r.init=true; r.chk=infos[s.id].ready; } if(!infos[s.id].ready) r.chk=false; });
   const readyN=list.filter(s=>infos[s.id].ready).length, blockedN=list.length-readyN;
@@ -10836,7 +10974,7 @@ function clearAllData(){
 // ═══════════════════════════════════════════════════════════════════════
 //  CLOUD SYNC (Supabase) — auto-sync + manual backup/restore, multi-device
 // ═══════════════════════════════════════════════════════════════════════
-const CLOUD_SYNC_KEYS=['users','students','teachers','fees','attendance','marks','notices','calendar','stock','sales','expenses','routine','classSubjects','ageRanges','feeStructure','activeSession','receipts','idCardLayout','studentFollowUps','attentionSettings','academicHistory','syllabus','teacherAbsent','periodTimings','settings','sessions','substituteAssignments','examRegisterMarks','marksSourceLog','marksSubmissionDeadline','govRecords','govSubmissionHistory','govActivityLog','govAgeRules','transferCertificates','workloadThresholds','dismissal','dismissalSettings','promoBooks','promoPayments','promoSetup','classTeachers'];
+const CLOUD_SYNC_KEYS=['users','students','teachers','fees','attendance','marks','notices','calendar','stock','sales','expenses','routine','classSubjects','ageRanges','feeStructure','activeSession','receipts','idCardLayout','studentFollowUps','attentionSettings','academicHistory','syllabus','teacherAbsent','periodTimings','settings','sessions','substituteAssignments','examRegisterMarks','marksSourceLog','marksSubmissionDeadline','govRecords','govSubmissionHistory','govActivityLog','govAgeRules','transferCertificates','workloadThresholds','dismissal','dismissalSettings','promoBooks','promoPayments','promoSetup','classTeachers','sessionConfig'];
 
 let _sbClient=null, _sbUser=null, _sbChannel=null, _sbPushTimers={}, _sbBusy=false;
 const _sbOrigin='dev_'+Math.random().toString(36).slice(2)+'_'+Date.now();
@@ -12015,6 +12153,9 @@ function renderSeatNumber(){
 }
 function refreshSeatPreview(){
   const el=document.getElementById('seatPreview'); if(!el) return;
+  { const ses=document.getElementById('seatSession')?.value, sel=document.getElementById('seatClass');
+    if(sel&&ses){ const list=getAllClasses(ses); const have=[...sel.options].map(o=>o.value).filter(Boolean);
+      if(list.join('|')!==have.join('|')){ const cur=sel.value; sel.innerHTML='<option value="">-- All Classes --</option>'+list.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join(''); if(list.includes(cur)) sel.value=cur; } } }
   const c=seatCtx(); const blank=c.mode==='blank';
   document.getElementById('seatFilledBox').style.display=blank?'none':'block';
   document.getElementById('seatBlankBox').style.display=blank?'block':'none';
@@ -15793,130 +15934,106 @@ function isSchoolDay(){ return CURRENT_DAY_INDEX>=1 && CURRENT_DAY_INDEX<=5; }
 //  V4-2: UPGRADED ACADEMIC SETTINGS (Class creation)
 // ───────────────────────────────────────────────
 function renderAcademicSettings(){
-  const classSubjects  = ls('classSubjects')||{};
-  const teachers       = getTeachingStaff();
-  const customClasses  = getAllClasses();
-
+  const sess=cfgSession();
+  const classSubjects=ls('classSubjects')||{};
+  const teachers=getTeachingStaff();
+  const classes=getAllClasses();
+  const nextSess=String(parseInt(sess)+1);
   return `
   <div class="section-header">
-    <div class="section-title"><i class="fas fa-book-open" style="color:var(--gold)"></i> Class Manager & Academic Settings</div>
+    <div class="section-title"><i class="fas fa-book-open" style="color:var(--gold)"></i> Class Manager &amp; Academic Settings</div>
   </div>
 
-  <!-- ══ CLASS MANAGER ══ -->
+  <div style="background:linear-gradient(135deg,#eff6ff,#dbeafe);border:1.5px solid #bfdbfe;border-radius:12px;padding:14px 16px;margin-bottom:18px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+    <div style="background:#1a3a6b;color:#fbbf24;border-radius:10px;padding:8px 16px;font-weight:900;font-size:18px;white-space:nowrap"><i class="fas fa-calendar-alt"></i> Session ${sess}</div>
+    <div style="flex:1;min-width:240px;font-size:12.5px;color:#1e3a5f;line-height:1.6">
+      Everything on this page is saved for <b>session ${sess}</b>.<br>
+      To set up another session (for example <b>${nextSess}</b>), choose that session in the <b>top bar</b> and make your changes there — only that session changes, <b>${sess}</b> stays as it is. A session you have not changed yet uses the same setup as the session before it.</div>
+  </div>
+
   ${buildClassManagerCard('academicSettings')}
 
-  <!-- ══ SUBJECT MANAGER ══ -->
-  <div class="card" style="margin-bottom:20px">
-    <div style="font-weight:900;font-size:15px;color:#1a3a6b;margin-bottom:14px"><i class="fas fa-book" style="color:var(--gold)"></i> Add Subject to a Class</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;align-items:flex-end">
-      <div>
-        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">Class *</label>
-        <select id="asClass" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit">
-          ${customClasses.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}
-        </select>
-      </div>
-      <div>
-        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">Subject Name *</label>
-        <input id="asSubject" placeholder="e.g. Mathematics, Bengali…"
-          style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit">
-      </div>
-      <div>
-        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">Assign Teacher</label>
-        <select id="asTeacher" style="width:100%;padding:10px;border:2px solid var(--border);border-radius:8px;font-family:inherit">
-          <option value="">— Not Assigned —</option>
-          ${teachers.map(t=>`<option value="${t.id}">${esc(t.name)}</option>`).join('')}
-        </select>
-      </div>
-    </div>
-    <button class="btn btn-primary" onclick="addClassSubject()"><i class="fas fa-plus"></i> Add Subject</button>
-  </div>
-
-  <!-- ══ CLASS-WISE SUBJECT GRID ══ -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px">
-    ${customClasses.map(cls=>{
-      const subs = classSubjects[cls]||[];
-      return `<div class="card" style="border-top:4px solid var(--primary);margin-bottom:0">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-          <span style="font-weight:900;color:#1a3a6b;font-size:13px"><i class="fas fa-chalkboard"></i> ${esc(cls)}</span>
-          <span class="badge badge-info">${subs.length} subject${subs.length!==1?'s':''}</span>
-        </div>
-        ${subs.length ? `<table style="width:100%;font-size:12px;border-collapse:collapse">
-          <thead><tr style="background:#f0f4ff">
-            <th style="padding:6px 8px;text-align:left;font-weight:800;font-size:11px;color:#1a3a6b">Subject</th>
-            <th style="padding:6px 8px;text-align:left;font-weight:800;font-size:11px;color:#1a3a6b">Teacher</th>
-            <th style="padding:6px 8px;width:60px"></th>
-          </tr></thead>
-          <tbody>${subs.map((s,i)=>{
-            const t = teachers.find(x=>x.id===s.teacherId);
-            return `<tr style="border-bottom:1px solid #f0f4ff">
-              <td style="padding:7px 8px;font-weight:700">${esc(s.name)}</td>
-              <td style="padding:7px 8px">${t?`<span class="badge badge-info" style="font-size:10px">${esc(t.name)}</span>`:'<span style="color:#94a3b8;font-size:11px">—</span>'}</td>
-              <td style="padding:7px 8px;white-space:nowrap">
-                <button class="btn btn-xs btn-warning" onclick="editClassSubject('${esc(cls)}',${i})"><i class="fas fa-pen"></i></button>
-                <button class="btn btn-xs btn-danger" onclick="deleteClassSubject('${esc(cls)}',${i})"><i class="fas fa-trash"></i></button>
-              </td>
-            </tr>`;
-          }).join('')}</tbody>
-        </table>`:`<div style="text-align:center;padding:16px;color:#94a3b8;font-size:12px">No subjects yet</div>`}
-      </div>`;
-    }).join('')}
+  <div class="card">
+    <div style="font-weight:900;font-size:16px;color:#1a3a6b;margin-bottom:4px"><span style="background:#1a3a6b;color:#fbbf24;border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-right:6px">2</span> Subjects of each class</div>
+    <div style="font-size:12.5px;color:#475569;margin-bottom:14px;line-height:1.55">This is what each class studies in ${sess}. Press <b>Edit subjects</b> to add or remove a subject and choose its teacher. Classes with no saved subjects use the default subject list.</div>
+    ${classes.length?`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px">
+      ${classes.map(cls=>{
+        const saved=classSubjects[cls]||[];
+        const subs=saved.length?saved:SUBJECTS_DEFAULT.map(n=>({name:n,teacherId:''}));
+        return `<div style="border:1.5px solid #dbe5f5;border-radius:12px;padding:12px 14px;background:#fff">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+            <span style="font-weight:900;color:#1a3a6b;font-size:14px">${esc(cls)}</span>
+            <button class="btn btn-xs btn-outline" onclick="openClassEdit('${esc(cls).replace(/'/g,"\\'")}')"><i class="fas fa-pen"></i> Edit subjects</button>
+          </div>
+          <div style="font-size:11px;font-weight:800;color:${saved.length?'#0d9488':'#94a3b8'};margin-bottom:6px">${subs.length} subject${subs.length!==1?'s':''}${saved.length?'':' (default list)'}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:5px">${subs.map(s=>{ const t=teachers.find(x=>x.id===s.teacherId); return `<span style="background:#f0f4ff;border:1px solid #d5e0f5;border-radius:7px;padding:3px 8px;font-size:11.5px;font-weight:700;color:#1a3a6b" title="${t?esc(t.name):'No teacher'}">${esc(s.name)}${t?` <span style="font-weight:600;color:#64748b">· ${esc(t.name)}</span>`:''}</span>`; }).join('')}</div>
+        </div>`;
+      }).join('')}</div>`
+    :`<div style="text-align:center;padding:24px;color:#94a3b8">Add a class first.</div>`}
   </div>`;
 }
 
 function classFeeInfo(cls){
   const fs=ls('feeStructure')||{}; const cf=(fs.classFees||{})[cls]||{};
+  const sf=(ls('sessionClassFees')||{})[cls]||{};            // this session's own fees for the class
   return {
-    monthly: cf.monthlyFee ?? fs.monthlyFee?.[cls] ?? fs.monthlyFee?.default ?? 300,
-    e1: cf.examFee1 ?? fs.examFee?.term1 ?? 200,
-    e2: cf.examFee2 ?? fs.examFee?.term2 ?? 200,
-    e3: cf.examFee3 ?? fs.examFee?.term3 ?? 200,
-    own: cf.monthlyFee!=null||cf.examFee1!=null||cf.examFee2!=null||cf.examFee3!=null
+    monthly: sf.monthlyFee ?? cf.monthlyFee ?? fs.monthlyFee?.[cls] ?? fs.monthlyFee?.default ?? 300,
+    e1: sf.examFee1 ?? cf.examFee1 ?? fs.examFee?.term1 ?? 200,
+    e2: sf.examFee2 ?? cf.examFee2 ?? fs.examFee?.term2 ?? 200,
+    e3: sf.examFee3 ?? cf.examFee3 ?? fs.examFee?.term3 ?? 200,
+    own: sf.monthlyFee!=null||sf.examFee1!=null||sf.examFee2!=null||sf.examFee3!=null
   };
 }
 function getClassListForEdit(){ const s=ls('customClasses'); return Array.isArray(s)?s.slice():getAllClasses(); }
 function classMgrRefresh(){ showPage(document.getElementById('classMgrCard')?.dataset.page||'academicSettings'); }
 function buildClassManagerCard(page){
+  const sess=cfgSession();
   const list=getAllClasses();
-  const classSubjects=ls('classSubjects')||{};
-  const counts={}; (ls('students')||[]).forEach(s=>{ counts[s.class]=(counts[s.class]||0)+1; });
-  const ctMap=getClassTeacherMap(); const ageR=ls('ageRanges')||{};
+  const sessStudents=(ls('students')||[]).filter(s=>String(s.session)===sess);
+  const counts={}; sessStudents.forEach(s=>{ counts[s.class]=(counts[s.class]||0)+1; });
+  const ctMap=getClassTeacherMap(); const subj=ls('classSubjects')||{};
   const q=c=>esc(c).replace(/'/g,"\\'");
+  const th='padding:9px 10px;font-size:11px;font-weight:800;color:#fff;text-align:left;white-space:nowrap';
+  const td='padding:9px 10px;border-bottom:1px solid #e8eef8;font-size:12.5px;vertical-align:middle';
   return `
   <div class="card" id="classMgrCard" data-page="${page}" style="margin-bottom:20px">
-    <div style="font-weight:900;font-size:15px;color:#1a3a6b;margin-bottom:4px"><i class="fas fa-layer-group" style="color:var(--gold)"></i> Manage Classes <span style="font-size:12px;font-weight:700;color:#64748b">(${list.length} classes · ${(ls('students')||[]).length} students in total)</span></div>
-    <div style="font-size:12px;color:#64748b;margin-bottom:14px">Create, edit or delete the classes of <b>your</b> school. Press <b>Edit</b> on a class to change its name, choose the <b>class teacher</b>, add <b>subjects</b> and set the <b>age criteria</b>. The list is used everywhere in the ERP. A class that still has students cannot be deleted: promote or move those students first.</div>
-    <div style="display:flex;gap:10px;margin-bottom:16px;align-items:flex-end;flex-wrap:wrap">
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:4px">
+      <div style="font-weight:900;font-size:16px;color:#1a3a6b"><span style="background:#1a3a6b;color:#fbbf24;border-radius:50%;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;margin-right:6px">1</span> Classes <span style="font-size:12px;font-weight:700;color:#64748b">· ${list.length} classes · ${sessStudents.length} students</span></div>
+    </div>
+    <div style="font-size:12.5px;color:#475569;margin-bottom:14px;line-height:1.55">Add or delete a class here. Press <b>Edit</b> on a class to change its <b>name, class teacher, subjects, age and fees</b>.</div>
+    <div style="display:flex;gap:10px;margin-bottom:14px;align-items:flex-end;flex-wrap:wrap;background:#f8faff;border:1.5px dashed #c7d7f4;border-radius:10px;padding:12px">
       <div style="flex:1;min-width:200px">
-        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">New Class Name</label>
-        <input id="newClassName" placeholder="e.g. KG, Class 5, Class 1 C …" style="width:100%;padding:11px 14px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;font-weight:700" onkeydown="if(event.key==='Enter')addClass()">
+        <label style="font-size:12px;font-weight:800;color:#1a3a6b;display:block;margin-bottom:5px">Add a new class</label>
+        <input id="newClassName" placeholder="Type the class name, e.g. KG, Class 5" style="width:100%;padding:10px 12px;border:2px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px;font-weight:700;background:#fff" onkeydown="if(event.key==='Enter')addClass()">
       </div>
-      <button class="btn btn-primary" style="padding:11px 22px;white-space:nowrap" onclick="addClass()"><i class="fas fa-plus"></i> Create Class</button>
+      <button class="btn btn-primary" style="padding:11px 22px;white-space:nowrap" onclick="addClass()"><i class="fas fa-plus"></i> Add Class</button>
     </div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px">
-      ${list.length?list.map((c,idx)=>`
-      <div style="background:#f0f4ff;border:2px solid #c9d8ef;border-radius:12px;padding:12px 14px">
-        <div style="display:flex;align-items:flex-start;gap:10px">
-          <div style="width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,#1a3a6b,#2563eb);color:#fbbf24;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;flex-shrink:0">${idx+1}</div>
-          <div style="flex:1;min-width:0">
-            <div style="font-weight:900;font-size:15px;color:#1a3a6b;line-height:1.3;word-break:break-word">${esc(c)}</div>
-            <div style="margin-top:3px;font-size:12px;font-weight:800;color:${counts[c]?'#0d9488':'#94a3b8'}"><i class="fas fa-user-graduate"></i> Total students: ${counts[c]||0}</div>
-            <div style="font-size:11.5px;color:#475569;margin-top:2px"><i class="fas fa-chalkboard-teacher" style="color:#c9a84c"></i> Class teacher: <b>${ctMap[c]?esc(ctMap[c]):'<span style="color:#94a3b8;font-weight:600">not assigned</span>'}</b></div>
-            <div style="font-size:11.5px;color:#475569"><i class="fas fa-book" style="color:#c9a84c"></i> ${(classSubjects[c]||[]).length?(classSubjects[c].length+' subject(s)'):'<span style="color:#94a3b8">default subjects</span>'} · <i class="fas fa-birthday-cake" style="color:#c9a84c"></i> ${ageR[c]?('Age '+ageR[c].min+'–'+ageR[c].max):'<span style="color:#94a3b8">age not set</span>'}</div>
-            <div style="font-size:11.5px;color:#475569"><i class="fas fa-rupee-sign" style="color:#c9a84c"></i> Monthly fee: <b>₹${Number(classFeeInfo(c).monthly).toLocaleString('en-IN')}</b></div>
-          </div>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:10px;justify-content:flex-end;flex-wrap:wrap">
-          <button class="btn btn-xs btn-outline" title="Move up" ${idx===0?'disabled':''} onclick="moveClass('${q(c)}',-1)"><i class="fas fa-chevron-up"></i></button>
-          <button class="btn btn-xs btn-outline" title="Move down" ${idx===list.length-1?'disabled':''} onclick="moveClass('${q(c)}',1)"><i class="fas fa-chevron-down"></i></button>
-          <button class="btn btn-xs btn-primary" title="Edit name, class teacher, subjects, age" onclick="openClassEdit('${q(c)}')"><i class="fas fa-pen"></i> Edit</button>
-          <button class="btn btn-xs btn-danger" title="Delete class" onclick="deleteClass('${q(c)}')"><i class="fas fa-trash"></i> Delete</button>
-        </div>
-      </div>`).join(''):`<div style="grid-column:1/-1;text-align:center;padding:28px;color:#94a3b8;border:2px dashed #e2e8f0;border-radius:12px">No classes yet. Create your first class above.</div>`}
-    </div>
-    <div style="margin-top:12px;font-size:11px;color:#94a3b8"><i class="fas fa-info-circle"></i> Order matters: students are promoted from one class to the next one in this order. Use the arrows to arrange it (Lower Nursery → … → last class).</div>
-    <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn btn-outline btn-sm" onclick="resetClassesToDefault()"><i class="fas fa-undo"></i> Reset to Default Classes</button>
-    </div>
+    ${list.length?`<div style="overflow-x:auto;border:1.5px solid #dbe5f5;border-radius:10px">
+      <table style="width:100%;border-collapse:collapse;min-width:720px">
+        <thead><tr style="background:linear-gradient(135deg,#0d1f3c,#1a3a6b)">
+          <th style="${th};width:40px;text-align:center">#</th><th style="${th}">Class</th><th style="${th};text-align:center">Students</th>
+          <th style="${th}">Class Teacher</th><th style="${th};text-align:center">Subjects</th><th style="${th};text-align:center">Age</th><th style="${th};text-align:right">Monthly Fee</th><th style="${th};text-align:right">Actions</th></tr></thead>
+        <tbody>${list.map((c,idx)=>`<tr style="background:${idx%2?'#fafcff':'#fff'}">
+          <td style="${td};text-align:center;color:#94a3b8;font-weight:800">${idx+1}</td>
+          <td style="${td};font-weight:900;color:#1a3a6b;font-size:13.5px">${esc(c)}</td>
+          <td style="${td};text-align:center;font-weight:800;color:${counts[c]?'#0d9488':'#94a3b8'}">${counts[c]||0}</td>
+          <td style="${td}">${ctMap[c]?esc(ctMap[c]):'<span style="color:#cbd5e1">—</span>'}</td>
+          <td style="${td};text-align:center">${(subj[c]||[]).length?(subj[c].length):'<span style="color:#94a3b8;font-size:11px">default</span>'}</td>
+          <td style="${td};text-align:center;white-space:nowrap">${(()=>{ const ar=getClassAgeRule(c); return ar?`<span title="${esc(ar.text)} (as on 1 January) — from Age Rule Settings">${ar.minAge} to below ${ar.maxAge}</span>`:'<span style="color:#cbd5e1" title="No age rule yet — set it in Age Rule Settings">—</span>'; })()}</td>
+          <td style="${td};text-align:right;font-weight:800;white-space:nowrap">₹${Number(classFeeInfo(c).monthly).toLocaleString('en-IN')}</td>
+          <td style="${td};text-align:right;white-space:nowrap">
+            <button class="btn btn-xs btn-primary" title="Edit name, class teacher, subjects, age, fees" onclick="openClassEdit('${q(c)}')"><i class="fas fa-pen"></i> Edit</button>
+            <button class="btn btn-xs btn-outline" title="Move up" ${idx===0?'disabled':''} onclick="moveClass('${q(c)}',-1)"><i class="fas fa-chevron-up"></i></button>
+            <button class="btn btn-xs btn-outline" title="Move down" ${idx===list.length-1?'disabled':''} onclick="moveClass('${q(c)}',1)"><i class="fas fa-chevron-down"></i></button>
+            <button class="btn btn-xs btn-danger" title="Delete class" onclick="deleteClass('${q(c)}')"><i class="fas fa-trash"></i> Delete</button>
+          </td></tr>`).join('')}</tbody>
+      </table></div>`
+    :`<div style="text-align:center;padding:30px;color:#94a3b8;border:2px dashed #e2e8f0;border-radius:12px">No classes yet. Add your first class above.</div>`}
+    <div style="margin-top:10px;font-size:11.5px;color:#94a3b8"><i class="fas fa-info-circle"></i> The order here is the order of promotion (a student moves to the next class in the list). A class that still has students cannot be deleted.</div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <button class="btn btn-outline btn-sm" onclick="resetClassesToDefault()"><i class="fas fa-undo"></i> Reset to default classes</button>
+      <button class="btn btn-outline btn-sm" onclick="openGovAgeRuleSettings()"><i class="fas fa-birthday-cake"></i> Age Rule Settings</button>
+      <span style="font-size:11.5px;color:#94a3b8">The <b>Age</b> column comes from Age Rule Settings (age as on 1 January).</span></div>
   </div>`;
 }
 function moveClass(cls,dir){
@@ -15960,18 +16077,22 @@ function renameClassInline(idx, oldName){
 
 // Renames a class everywhere class names are stored. Returns the number of students updated.
 function renameClassCore(oldName,newName){
+  const sess=cfgSession();
   const cc=getClassListForEdit(); const idx=cc.indexOf(oldName);
   if(idx>=0) cc[idx]=newName; ss('customClasses',cc);
+  // per-session setup follows the new name
   const mv=(key)=>{ const o=ls(key); if(o&&typeof o==='object'&&!Array.isArray(o)&&(oldName in o)){ o[newName]=o[oldName]; delete o[oldName]; ss(key,o); } };
-  ['classSubjects','ageRanges','classTeachers','routine','promoBooks'].forEach(mv);
-  const fs=ls('feeStructure');
-  if(fs){ let ch=false; ['monthlyFee','classFees'].forEach(k=>{ if(fs[k]&&(oldName in fs[k])){ fs[k][newName]=fs[k][oldName]; delete fs[k][oldName]; ch=true; } }); if(ch) ss('feeStructure',fs); }
-  const ps=ls('promoSetup'); if(ps){ let ch=false; Object.keys(ps).forEach(y=>{ if(ps[y]&&(oldName in ps[y])){ ps[y][newName]=ps[y][oldName]; delete ps[y][oldName]; ch=true; } }); if(ch) ss('promoSetup',ps); }
+  ['classSubjects','ageRanges','classTeachers','sessionClassFees'].forEach(mv);
+  // data shared by all sessions is copied (the old name may still be used by another session)
+  ['routine','promoBooks'].forEach(key=>{ const o=ls(key); if(o&&typeof o==='object'&&(oldName in o)&&!(newName in o)){ o[newName]=JSON.parse(JSON.stringify(o[oldName])); ss(key,o); } });
+  const ps=ls('promoSetup'); if(ps&&ps[sess]&&(oldName in ps[sess])){ ps[sess][newName]=ps[sess][oldName]; delete ps[sess][oldName]; ss('promoSetup',ps); }
+  // the class keeps following its government age rule under the new name
+  { const gr=getGovAgeRules(); let ch=false; gr.forEach(r=>{ if((r.schoolClasses||[]).includes(oldName)&&!r.schoolClasses.includes(newName)){ r.schoolClasses.push(newName); ch=true; } }); if(ch) saveGovAgeRules(gr); }
   const students=ls('students')||[]; let changed=0;
-  students.forEach(s=>{ if(s.class===oldName){ s.class=newName; changed++; } });
+  students.forEach(s=>{ if(s.class===oldName && String(s.session)===sess){ s.class=newName; changed++; } });
   if(changed) ss('students',students);
   const tch=ls('teachers')||[]; let tc=false;
-  tch.forEach(t=>{ if(Array.isArray(t.classes)&&t.classes.includes(oldName)){ t.classes=t.classes.map(c=>c===oldName?newName:c); tc=true; } });
+  tch.forEach(t=>{ if(Array.isArray(t.classes)&&t.classes.includes(oldName)&&!t.classes.includes(newName)){ t.classes.push(newName); tc=true; } });
   if(tc) ss('teachers',tch);
   return changed;
 }
@@ -15991,16 +16112,16 @@ function openClassEdit(cls){
   if(!getAllClasses().includes(cls)){ toast('Class not found','error'); return; }
   const saved=(ls('classSubjects')||{})[cls];
   const subjects=(saved&&saved.length?saved:SUBJECTS_DEFAULT.map(n=>({name:n,teacherId:''}))).map(s=>({name:s.name,teacherId:s.teacherId||''}));
-  const age=(ls('ageRanges')||{})[cls]||{};
+  const ageRule=getClassAgeRule(cls);
   const ctId=(ls('classTeachers')||{})[cls]||'';
   _clsEdit={cls,subjects,dirty:false,usingDefault:!(saved&&saved.length)};
   const teachers=getTeachingStaff();
   const fee=classFeeInfo(cls);
-  const stu=(ls('students')||[]).filter(s=>s.class===cls).length;
+  const stu=(ls('students')||[]).filter(s=>s.class===cls&&String(s.session)===cfgSession()).length;
   const inp='padding:9px 10px;border:2px solid #e2e8f0;border-radius:8px;font-family:inherit;font-size:13px;width:100%';
   const sec='font-size:12px;font-weight:900;color:#0d1f3c;margin:14px 0 6px;padding-top:12px;border-top:1px solid #e2e8f0';
   openModal(`Edit Class — ${cls}`,`
-    <div style="background:#f0f4ff;border-radius:10px;padding:8px 12px;font-size:12px;color:#1a3a6b;font-weight:700;margin-bottom:6px">${stu} student${stu===1?'':'s'} in this class</div>
+    <div style="background:#f0f4ff;border-radius:10px;padding:8px 12px;font-size:12px;color:#1a3a6b;font-weight:700;margin-bottom:6px">${stu} student${stu===1?'':'s'} in this class · changes are saved for session <b>${cfgSession()}</b> only</div>
     <div class="form-group"><label style="font-weight:800">Class Name</label><input id="ceName" value="${esc(cls)}" style="${inp};font-weight:800"></div>
     <div style="${sec}">👩‍🏫 Class Teacher</div>
     <select id="ceTeacher" style="${inp}"><option value="">— Not assigned —</option>
@@ -16019,12 +16140,12 @@ function openClassEdit(cls){
       <div class="form-group" style="margin:0"><label>Exam fee — Term 2 (₹)</label><input id="ceFeeE2" type="number" min="0" value="${fee.e2}" style="${inp}"></div>
       <div class="form-group" style="margin:0"><label>Exam fee — Term 3 (₹)</label><input id="ceFeeE3" type="number" min="0" value="${fee.e3}" style="${inp}"></div>
     </div>
-    <div class="form-group" style="margin:10px 0 0;max-width:290px"><label>Admission fee for session ${getActiveSession()} (₹)</label><input id="ceFeeAdm" type="number" min="0" value="${getClassAdmissionFee(cls,getActiveSession())}" style="${inp}"></div>
+    <div class="form-group" style="margin:10px 0 0;max-width:290px"><label>Admission fee for session ${cfgSession()} (₹)</label><input id="ceFeeAdm" type="number" min="0" value="${getClassAdmissionFee(cls,cfgSession())}" style="${inp}"></div>
     <div style="font-size:11px;color:#94a3b8;margin-top:4px">Books and the admission fee for other years: Session Promotion → Admission &amp; Books Setup.</div>
-    <div style="${sec}">🎂 Age Criteria <span style="font-weight:600;color:#94a3b8">(used to check a student's age for this class)</span></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="form-group" style="margin:0"><label>Minimum age (years)</label><input id="ceAgeMin" type="number" min="0" max="25" value="${age.min??''}" placeholder="e.g. 3" style="${inp}"></div>
-      <div class="form-group" style="margin:0"><label>Maximum age (years)</label><input id="ceAgeMax" type="number" min="0" max="25" value="${age.max??''}" placeholder="e.g. 5" style="${inp}"></div>
+    <div style="${sec}">🎂 Age Criteria <span style="font-weight:600;color:#94a3b8">(from Age Rule Settings)</span></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#f0fdfa;border:1.5px solid #99f6e4;border-radius:10px;padding:10px 14px">
+      <div style="font-size:13px;color:#134e4a;font-weight:800">${ageRule?`${esc(ageRule.govClass)}: <span style="color:#0d9488">${esc(ageRule.text)}</span> <span style="font-weight:600;color:#64748b">(as on 1 January)</span>`:'<span style="color:#b45309">No age rule is set for this class yet.</span>'}</div>
+      <button class="btn btn-sm btn-outline" onclick="closeModal();openGovAgeRuleSettings()"><i class="fas fa-birthday-cake"></i> ${ageRule?'Change':'Set'} in Age Rule Settings</button>
     </div>`,
     [{label:'<i class="fas fa-save"></i> Save Class',cls:'btn-primary',onclick:'saveClassEdit()'},{label:'Cancel',cls:'btn-outline',onclick:'closeModal()'}],'modal-lg');
   clsEditRenderSubjects();
@@ -16058,13 +16179,6 @@ function saveClassEdit(){
   const old=m.cls;
   const newName=(document.getElementById('ceName')?.value||'').trim();
   if(!newName){ toast('Class name cannot be empty','error'); return; }
-  const minV=document.getElementById('ceAgeMin')?.value, maxV=document.getElementById('ceAgeMax')?.value;
-  const hasAge=(minV!==''&&minV!=null)||(maxV!==''&&maxV!=null);
-  let ageMin=parseInt(minV), ageMax=parseInt(maxV);
-  if(hasAge){
-    if(isNaN(ageMin)||isNaN(ageMax)){ toast('Enter both minimum and maximum age (or leave both empty)','error'); return; }
-    if(ageMin>ageMax){ toast('Minimum age cannot be more than maximum age','error'); return; }
-  }
   const subs=m.subjects.filter(s=>s.name);
   let final=old;
   if(newName!==old){
@@ -16079,27 +16193,21 @@ function saveClassEdit(){
   ss('classTeachers',ct);
   // subjects
   if(m.dirty||!m.usingDefault){ const cs=ls('classSubjects')||{}; cs[final]=subs; ss('classSubjects',cs); }
-  // fee structure of the class
+  // fee structure of the class — saved for THIS session only
   {
     const num=id=>{ const v=document.getElementById(id)?.value; const n=parseFloat(v); return (v===''||v==null||isNaN(n)||n<0)?null:n; };
-    const fs=ls('feeStructure')||{}; if(!fs.classFees) fs.classFees={}; if(!fs.monthlyFee) fs.monthlyFee={};
-    const cf=fs.classFees[final]||{};
-    const mon=num('ceFeeMon'), e1=num('ceFeeE1'), e2=num('ceFeeE2'), e3=num('ceFeeE3');
-    cf.monthlyFee=mon; cf.examFee1=e1; cf.examFee2=e2; cf.examFee3=e3;
-    fs.classFees[final]=cf;
-    if(mon!=null) fs.monthlyFee[final]=mon; else delete fs.monthlyFee[final];
-    ss('feeStructure',fs);
-    const adm=num('ceFeeAdm'); if(adm!=null) setClassAdmissionFee(final,adm,getActiveSession());
+    const scf=ls('sessionClassFees')||{};
+    scf[final]={monthlyFee:num('ceFeeMon'),examFee1:num('ceFeeE1'),examFee2:num('ceFeeE2'),examFee3:num('ceFeeE3')};
+    ss('sessionClassFees',scf);
+    const adm=num('ceFeeAdm'); if(adm!=null) setClassAdmissionFee(final,adm,cfgSession());
   }
-  // age criteria
-  const ar=ls('ageRanges')||{}; if(hasAge) ar[final]={min:ageMin,max:ageMax}; else delete ar[final]; ss('ageRanges',ar);
   _clsEdit=null; closeModal();
   toast('✅ Class "'+final+'" saved'); classMgrRefresh();
 }
 
 function deleteClass(cls){
-  const n=(ls('students')||[]).filter(s=>s.class===cls).length;
-  if(n){ alert('"'+cls+'" still has '+n+' student'+(n>1?'s':'')+'.\n\nPromote or move them to another class first, then delete this class.'); return; }
+  const n=(ls('students')||[]).filter(s=>s.class===cls&&String(s.session)===cfgSession()).length;
+  if(n){ alert('"'+cls+'" still has '+n+' student'+(n>1?'s':'')+' in session '+cfgSession()+'.\n\nPromote or move them to another class first, then delete this class.'); return; }
   if(!confirm('Delete class "'+cls+'"?\nIts subject list will also be removed.')) return;
   ss('customClasses', getClassListForEdit().filter(c=>c!==cls));
   const cs = ls('classSubjects')||{};
@@ -17262,9 +17370,9 @@ function openStudentProfile(id){
   const sa       = att[id]||{};
   const cm       = feeMonthIdx(s.session);
   const age      = calcAge(s.dob);
-  const ageRanges= ls('ageRanges')||{};
-  const ar       = ageRanges[s.class];
-  const ageOk    = !ar||(age>=ar.min&&age<=ar.max);
+  const ar       = getClassAgeRule(s.class);
+  const age1     = ageAsOfJan1(s.dob,parseInt(s.session));
+  const ageOk    = !ar||age1===null||(age1>=ar.minAge&&age1<ar.maxAge);
   const mAmt     = getEffectiveFee(id,'monthly',s.class);
   const session  = s.session;
   const admTotal = getEffectiveFee(id,'admission',s.class);
@@ -18120,13 +18228,18 @@ function getEffectiveFee(studentId, feeType, cls) {
   const sf     = fees[studentId] || {};
   const custom = sf.customFee || {};
   const cf     = (fs.classFees || {})[cls] || {};
+  // fees of the class IN THE STUDENT'S SESSION (set in Academic Settings -> Class Manager -> Edit)
+  const sess   = studentSessionOf(studentId);
+  const scf    = (cfgResolveRO('sessionClassFees',sess)||{})[cls] || {};
+  const pse    = ((lsRO('promoSetup')||{})[sess]||{})[cls];
+  const admY   = (pse && pse.admission!=null && pse.admission!=='') ? pse.admission : null;
 
   if (feeType==='admission' && sf.admissionSet && sf.admissionTotal!=null && sf.admissionTotal!=='') return parseFloat(sf.admissionTotal)||0;
-  if (feeType==='admission') return custom.admissionFee!=null ? custom.admissionFee : (cf.admissionFee ?? fs.admissionFee ?? 500);
-  if (feeType==='monthly')   return custom.monthlyFee  !=null ? custom.monthlyFee   : (cf.monthlyFee   ?? (fs.monthlyFee?.[cls]) ?? (fs.monthlyFee?.default) ?? 300);
-  if (feeType==='exam1')     return custom.examFee1    !=null ? custom.examFee1     : (cf.examFee1     ?? fs.examFee?.term1 ?? 200);
-  if (feeType==='exam2')     return custom.examFee2    !=null ? custom.examFee2     : (cf.examFee2     ?? fs.examFee?.term2 ?? 200);
-  if (feeType==='exam3')     return custom.examFee3    !=null ? custom.examFee3     : (cf.examFee3     ?? fs.examFee?.term3 ?? 200);
+  if (feeType==='admission') return custom.admissionFee!=null ? custom.admissionFee : (admY ?? cf.admissionFee ?? fs.admissionFee ?? 500);
+  if (feeType==='monthly')   return custom.monthlyFee  !=null ? custom.monthlyFee   : (scf.monthlyFee ?? cf.monthlyFee   ?? (fs.monthlyFee?.[cls]) ?? (fs.monthlyFee?.default) ?? 300);
+  if (feeType==='exam1')     return custom.examFee1    !=null ? custom.examFee1     : (scf.examFee1 ?? cf.examFee1     ?? fs.examFee?.term1 ?? 200);
+  if (feeType==='exam2')     return custom.examFee2    !=null ? custom.examFee2     : (scf.examFee2 ?? cf.examFee2     ?? fs.examFee?.term2 ?? 200);
+  if (feeType==='exam3')     return custom.examFee3    !=null ? custom.examFee3     : (scf.examFee3 ?? cf.examFee3     ?? fs.examFee?.term3 ?? 200);
   return 0;
 }
 
@@ -23303,12 +23416,13 @@ window.addEventListener('resize', updateMenuToggle);
   if(!ls('academicHistory')) ss('academicHistory',{});
 })();
 
-function getAllClasses(){
-  // Once the school has customised its classes (Settings -> Manage Classes) that list is the only list.
-  const saved=ls('customClasses');
+function getAllClasses(session){
+  const sess=session!=null?String(session):cfgSession();
+  // once a session's classes were customised (Academic Settings -> Class Manager) that list is the only list
+  const saved=cfgResolveRO('customClasses',sess);
   if(Array.isArray(saved)) return saved.slice();
   // never customised: built-in list + any extra class names already used by students / subjects
-  const cs=lsRO('classSubjects')||{};
+  const cs=cfgResolveRO('classSubjects',sess)||{};
   const students=lsRO('students')||[];
   const fromStudents=[...new Set(students.map(s=>s.class).filter(Boolean))];
   const base=[...CLASSES];
